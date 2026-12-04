@@ -2,60 +2,70 @@ package net.bonn2.bigdoorsphysics.shulkermethod;
 
 import net.bonn2.bigdoorsphysics.BigDoorsPhysics;
 import net.bonn2.bigdoorsphysics.util.Config;
+import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
 import nl.pim16aap2.bigDoors.reflection.BukkitReflectionUtil;
 import org.bukkit.Location;
-import org.bukkit.entity.*;
+import org.bukkit.World;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.FallingBlock;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.Shulker;
 import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static net.bonn2.bigdoorsphysics.BigDoorsPhysics.PLUGIN;
 
 public class ColliderShulker {
 
     private final Location spawnLocation;
-    private Shulker shulker;
-    private ArmorStand armorStand;
+    private volatile Shulker shulker;
+    private volatile ArmorStand armorStand;
+    private final Set<UUID> movedEntities = ConcurrentHashMap.newKeySet();
+    private static final Set<UUID> ownedUUIDs = ConcurrentHashMap.newKeySet();
 
-    private final List<UUID> movedEntities = new ArrayList<>();
-
-    private static final List<UUID> ownedUUIDs = new ArrayList<>();
-
-    public ColliderShulker(Location spawnLocation) {
-        this.spawnLocation = spawnLocation;
+    public ColliderShulker(@NotNull Location spawnLocation) {
+        this.spawnLocation = spawnLocation.clone();
     }
 
-    public BoundingBox getBoundingBox() {
-        return shulker.getBoundingBox();
+    public Location getSpawnLocation() {
+        return spawnLocation;
     }
 
-    public Location getLocation() {
-        return shulker.getLocation();
-    }
-
-    /**
-     * Get the uuid of the shulker and armor stand owned by this instance
-     */
     public List<UUID> getUUIDs() {
+        if (armorStand == null || shulker == null) {
+            return List.of();
+        }
         return List.of(armorStand.getUniqueId(), shulker.getUniqueId());
     }
 
-    /**
-     * Get a list of all entities that any instance of collider shulker owns
-     */
-    public static List<UUID> getOwnedUUIDs() {
+    public static boolean isOwnedUUID(@NotNull UUID uuid) {
+        return ownedUUIDs.contains(uuid);
+    }
+
+    public static Set<UUID> getOwnedUUIDs() {
         return ownedUUIDs;
     }
 
     public void place() {
-        Location adjustedSpwanLocation = Config.spawnShulkersOnDoor() ?
-                spawnLocation.clone().subtract(0, BigDoorsPhysics.VERSION_UTIL.getShulkerOffset(), 0) :
-                spawnLocation.clone().add(0, 100000 + spawnLocation.getWorld().getMaxHeight(),0);
+        World world = spawnLocation.getWorld();
+        if (world == null) {
+            return;
+        }
+        double offset = BigDoorsPhysics.VERSION_UTIL.getShulkerOffset();
+        Location targetLocation = spawnLocation.clone().subtract(0, offset, 0);
+        Location adjustedSpawnLocation = Config.spawnShulkersOnDoor()
+                ? targetLocation
+                : spawnLocation.clone().add(0, 100000.0 + world.getMaxHeight(), 0);
 
-        armorStand = spawnLocation.getWorld().spawn(adjustedSpwanLocation, ArmorStand.class, entity -> {
+        ArmorStand spawnedStand = world.spawn(adjustedSpawnLocation, ArmorStand.class, entity -> {
             ownedUUIDs.add(entity.getUniqueId());
             entity.setPersistent(true);
             entity.setCustomName("BigDoorsPhysicsAS");
@@ -69,7 +79,10 @@ public class ColliderShulker {
             entity.setCanPickupItems(false);
             entity.setSmall(true);
         });
-        shulker = spawnLocation.getWorld().spawn(adjustedSpwanLocation, Shulker.class, entity -> {
+        this.armorStand = spawnedStand;
+        ShulkerPacketEditor.trackArmorStand(spawnedStand.getEntityId(), targetLocation);
+
+        this.shulker = world.spawn(adjustedSpawnLocation, Shulker.class, entity -> {
             ownedUUIDs.add(entity.getUniqueId());
             entity.setPersistent(true);
             entity.setCustomName("BigDoorsPhysicsS");
@@ -82,55 +95,178 @@ public class ColliderShulker {
             entity.setAI(false);
             entity.setSilent(true);
             entity.setCanPickupItems(false);
-            armorStand.addPassenger(entity);
-            armorStand.teleport(spawnLocation.subtract(0, BigDoorsPhysics.VERSION_UTIL.getShulkerOffset(), 0));
+            spawnedStand.addPassenger(entity);
+            if (!Config.spawnShulkersOnDoor()) {
+                BigDoorsPhysics.VERSION_UTIL.teleportWithPassenger(spawnedStand, entity, targetLocation);
+            }
         });
     }
 
-    public void move(@NotNull Location location, Vector velocity) {
-        Location newLocation = location.clone().subtract(0, BigDoorsPhysics.VERSION_UTIL.getShulkerOffset(), 0);
-        if (newLocation == location) return;
-
-        BigDoorsPhysics.VERSION_UTIL.teleportWithPassenger(armorStand, shulker, location.clone().subtract(0, BigDoorsPhysics.VERSION_UTIL.getShulkerOffset(), 0));
-
-        if (Config.movePlayerWithShulker()) {
-            for (Player player : location.getWorld().getPlayers()) {
-                if (player.getBoundingBox().overlaps(shulker.getBoundingBox())) {
-                    BukkitReflectionUtil.resetFlyingCounters(player);
-                    if (!movedEntities.contains(player.getUniqueId()) && player.getLocation().getY() > newLocation.getY() + 0.5) {
-                        player.teleport(player.getLocation().add(0, 0.5, 0));
-                        movedEntities.add(player.getUniqueId());
-                    } else {
-                        player.setVelocity(velocity.multiply(1.5));
-                        if (!movedEntities.contains(player.getUniqueId())) movedEntities.add(player.getUniqueId());
-                    }
-                }
-            }
+    public void move(@NotNull Location location, @NotNull Vector velocity) {
+        ArmorStand currentStand = this.armorStand;
+        Shulker currentShulker = this.shulker;
+        if (currentStand == null || currentShulker == null) {
+            return;
         }
 
-        if (Config.moveEntityWithShulker()) {
-            for (Entity entity : location.getWorld().getNearbyEntities(location, 3, 3, 3)) {
-                if (entity instanceof Player
-                        || entity instanceof FallingBlock
-                        || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsS")
-                        || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsAS")) continue;
-                if (entity.getBoundingBox().overlaps(shulker.getBoundingBox())) {
-                    if (!movedEntities.contains(entity.getUniqueId()) && entity.getLocation().getY() > newLocation.getY() + 0.5) {
-                        entity.teleport(entity.getLocation().add(0, 0.5, 0));
-                        movedEntities.add(entity.getUniqueId());
-                    } else {
-                        entity.setVelocity(velocity.multiply(1.5));
-                        if (!movedEntities.contains(entity.getUniqueId())) movedEntities.add(entity.getUniqueId());
+        double offset = BigDoorsPhysics.VERSION_UTIL.getShulkerOffset();
+        Location newLocation = location.clone().subtract(0, offset, 0);
+        ShulkerPacketEditor.trackArmorStand(currentStand.getEntityId(), newLocation);
+
+        SchedulerUtil.runOnEntity(PLUGIN, currentStand, () -> {
+            if (!currentStand.isValid() || !currentShulker.isValid()) {
+                return;
+            }
+            BigDoorsPhysics.VERSION_UTIL.teleportWithPassenger(currentStand, currentShulker, newLocation)
+                    .thenAccept(success -> {
+                        if (!Boolean.TRUE.equals(success)) {
+                            return;
+                        }
+                        if (!Config.movePlayerWithShulker() && !Config.moveEntityWithShulker()) {
+                            return;
+                        }
+                        pushNearbyEntities(currentShulker, newLocation, velocity);
+                    });
+        });
+    }
+
+    private void pushNearbyEntities(@NotNull Shulker currentShulker, @NotNull Location newLocation, @NotNull Vector velocity) {
+        SchedulerUtil.runOnEntity(PLUGIN, currentShulker, () -> {
+            if (!currentShulker.isValid()) {
+                return;
+            }
+            Location shulkerLoc = currentShulker.getLocation();
+            World world = shulkerLoc.getWorld();
+            if (world == null) {
+                return;
+            }
+            BoundingBox shulkerBox = currentShulker.getBoundingBox();
+            Vector pushVelocity = velocity.clone().multiply(1.5);
+
+                for (Entity entity : world.getNearbyEntities(shulkerLoc, 3, 3, 3)) {
+                    if (entity instanceof FallingBlock
+                            || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsS")
+                            || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsAS")) {
+                        continue;
+                    }
+                    if (entity instanceof Player) {
+                        if (!Config.movePlayerWithShulker()) {
+                            continue;
+                        }
+                    } else if (!Config.moveEntityWithShulker()) {
+                        continue;
+                    }
+
+                    if (!entity.getBoundingBox().overlaps(shulkerBox)) {
+                        continue;
+                    }
+
+                    SchedulerUtil.runOnEntity(PLUGIN, entity, () -> {
+                        if (!entity.isValid()) {
+                            return;
+                        }
+                        if (entity instanceof Player player) {
+                            try {
+                                BukkitReflectionUtil.resetFlyingCounters(player);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (movedEntities.add(entity.getUniqueId()) && entity.getLocation().getY() > newLocation.getY() + 0.5) {
+                            entity.teleportAsync(entity.getLocation().add(0, 0.5, 0));
+                        } else {
+                            entity.setVelocity(pushVelocity);
+                        }
+                    });
+                }
+        });
+    }
+
+    public void finishAndRemove() {
+        Shulker currentShulker = this.shulker;
+        ArmorStand currentStand = this.armorStand;
+        if (currentShulker == null || currentStand == null) {
+            return;
+        }
+
+        if ((Config.movePlayerWithShulker() || Config.moveEntityWithShulker()) && Config.correctEndingClipping()) {
+            SchedulerUtil.runOnEntity(PLUGIN, currentShulker, () -> {
+                if (currentShulker.isValid()) {
+                    Location shulkerLoc = currentShulker.getLocation();
+                    World world = shulkerLoc.getWorld();
+                    if (world != null) {
+                        BoundingBox shiftedBox = currentShulker.getBoundingBox().clone().shift(new Vector(0, 0.1, 0));
+                        double centerY = currentShulker.getBoundingBox().getCenterY();
+                        for (Entity entity : world.getNearbyEntities(shulkerLoc, 2, 2, 2)) {
+                            if (entity instanceof FallingBlock
+                                    || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsS")
+                                    || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsAS")) {
+                                continue;
+                            }
+                            boolean isPlayer = entity instanceof Player;
+                            if (isPlayer && !Config.movePlayerWithShulker()) {
+                                continue;
+                            }
+                            if (!isPlayer && !Config.moveEntityWithShulker()) {
+                                continue;
+                            }
+                            if (entity.getBoundingBox().overlaps(shiftedBox) && entity.getLocation().getY() > centerY) {
+                                double extra = isPlayer ? Config.playerSunkenIntoShulkerYExtra() : 0.05;
+                                double deltaY = entity.getLocation().getY() - centerY + extra;
+                                SchedulerUtil.runOnEntity(PLUGIN, entity, () -> {
+                                    if (entity.isValid()) {
+                                        entity.teleportAsync(entity.getLocation().add(0, deltaY, 0));
+                                    }
+                                });
+                            }
+                        }
                     }
                 }
-            }
+                remove();
+            }, this::remove);
+        } else {
+            remove();
         }
     }
 
     public void remove() {
-        ownedUUIDs.remove(shulker.getUniqueId());
-        shulker.remove();
-        ownedUUIDs.remove(armorStand.getUniqueId());
-        armorStand.remove();
+        Shulker currentShulker = this.shulker;
+        ArmorStand currentStand = this.armorStand;
+        if (currentShulker != null) {
+            ownedUUIDs.remove(currentShulker.getUniqueId());
+            SchedulerUtil.runOnEntity(PLUGIN, currentShulker, () -> {
+                if (currentShulker.isValid()) {
+                    currentShulker.remove();
+                }
+            });
+        }
+        if (currentStand != null) {
+            ShulkerPacketEditor.untrackArmorStand(currentStand.getEntityId());
+            ownedUUIDs.remove(currentStand.getUniqueId());
+            SchedulerUtil.runOnEntity(PLUGIN, currentStand, () -> {
+                if (currentStand.isValid()) {
+                    currentStand.remove();
+                }
+            });
+        }
+    }
+
+    public void removeImmediate() {
+        Shulker currentShulker = this.shulker;
+        ArmorStand currentStand = this.armorStand;
+        if (currentShulker != null) {
+            ownedUUIDs.remove(currentShulker.getUniqueId());
+            try {
+                currentShulker.remove();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (currentStand != null) {
+            ShulkerPacketEditor.untrackArmorStand(currentStand.getEntityId());
+            ownedUUIDs.remove(currentStand.getUniqueId());
+            try {
+                currentStand.remove();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 }

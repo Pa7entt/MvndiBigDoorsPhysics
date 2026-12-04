@@ -4,86 +4,89 @@ import nl.pim16aap2.bigDoors.util.DoorType;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
-import java.io.*;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static net.bonn2.bigdoorsphysics.BigDoorsPhysics.PLUGIN;
 
 public class Config {
 
-    static final File configFile = new File(PLUGIN.getDataFolder().getAbsolutePath() + File.separator + "config.yml");
+    static final File configFile = new File(PLUGIN.getDataFolder(), "config.yml");
 
-    static Map<DoorType, CollisionMethod> collisionMethod = new HashMap<>(4);
-    static boolean movePlayerWithShulker = true;
-    static boolean moveEntityWithShulker = true;
-    static boolean correctEndingClipping = true;
-    static boolean cullDistantShulkers = true;
-    static int shulkerCullDistance = 4;
-    static boolean spawnShulkersOnDoor = PLUGIN.getServer().getPluginManager().isPluginEnabled("ProtocolLib");
-    static double playerSunkenIntoShulkerYExtra = 0.05;
-    static boolean hideBarriers = true;
-    static boolean movePlayerWithBarrier = true;
-    static boolean checkForUpdates = true;
+    static final Map<DoorType, CollisionMethod> collisionMethod = new ConcurrentHashMap<>(4);
+    static volatile boolean movePlayerWithShulker = true;
+    static volatile boolean moveEntityWithShulker = true;
+    static volatile boolean correctEndingClipping = true;
+    static volatile boolean cullDistantShulkers = true;
+    static volatile int shulkerCullDistance = 4;
+    static volatile boolean spawnShulkersOnDoor = PLUGIN.getServer().getPluginManager().isPluginEnabled("packetevents");
+    static volatile double playerSunkenIntoShulkerYExtra = 0.05;
+    static volatile boolean hideBarriers = true;
+    static volatile boolean movePlayerWithBarrier = true;
+    static volatile boolean checkForUpdates = true;
 
-    static String collisionMethodComment =
+    static final String collisionMethodComment =
             "# How the plugin should create the colliders\n" +
             "# Valid options: BARRIER, SHULKER, NONE\n" +
             "# Any invalid selection will be set to the default for your version\n";
 
-    static String movePlayerWithShulkerComment =
+    static final String movePlayerWithShulkerComment =
             "### Shulker Options\n" +
             "\n" +
             "# Make the player move with the shulker, this only has an effect when the shulker and player clip into one another.\n" +
             "# It will not have an effect when the shulker and player are not clipped into each other\n" +
             "# Potential tps impact on larger player and door counts\n";
 
-    static String moveEntityWithShulkerComment =
+    static final String moveEntityWithShulkerComment =
             "# Make all non-player entities move with the shulker, this only has an effect when the shulker and entity clip into one another.\n" +
             "# It will not have an effect when the shulker and entity are not clipped into each other\n" +
             "# Larger performance impact than with players, due to the usually larger amount of entities on a server\n";
 
-    static String correctEndingClippingComment =
+    static final String correctEndingClippingComment =
             "# Verify that the moved entity is not clipping into the door when it finishes moving\n" +
-            "# If a entity is standing on top of a door when it finishes moving they will be\n" +
+            "# If an entity is standing on top of a door when it finishes moving they will be\n" +
             "# teleported up a small amount to prevent them from falling through the door\n" +
             "# This will only apply to entities / players if they are enabled above\n" +
             "# This should have a minimal performance impact\n";
 
-    static String cullDistantShulkersComment =
+    static final String cullDistantShulkersComment =
             "# Hide shulkers that are far away from the player\n" +
-            "# NOTE: This requires ProtocolLib to work\n";
+            "# NOTE: This requires PacketEvents to work\n";
 
-    static String shulkerCullDistanceComment =
+    static final String shulkerCullDistanceComment =
             "# How many blocks away a shulker needs to be to be culled\n" +
-            "# Set to number less than 0 to always cull shulkers\n" +
-            "# NOTE: If player interacts will culled shulker it will behave similarly to a ghost block\n";
+            "# Set to a number less than 0 to always cull shulkers\n" +
+            "# NOTE: If a player interacts with a culled shulker it will behave similarly to a ghost block\n";
 
-    static String spawnShulkersOnDoorComment =
+    static final String spawnShulkersOnDoorComment =
             "# If shulkers should be spawned on the door, or far away\n" +
             "# When this is set to true the shulkers will be spawned near their final locations\n" +
             "# When this is set to false the shulkers will be spawned ~100k blocks above the world height to hide them while they are being set up\n" +
             "# Enabling this can help with compatibility with region plugins (Specifically if you are using regions to control mob spawning)\n" +
-            "# By default this is enabled if ProtocolLib is on the server and shulkers will instead be hidden during setup using packets\n";
+            "# By default this is enabled if PacketEvents is on the server and shulkers will instead be hidden during setup using packets\n";
 
-    static String playerSunkenIntoShulkerYExtraComment =
+    static final String playerSunkenIntoShulkerYExtraComment =
             "# Only change this setting if you are having issues with players being stuck inside of shulkers that are *not* moving upwards!\n" +
             "# This changes the extra distance that BDP will move a player upwards when they are detected to have sunken into a moving shulker\n" +
             "# This *may* help players who have poor ping.\n" +
             "# A reasonable value to begin testing at should be 0.1 rather than the default 0.05, however the optimal number will be different for every server.\n";
 
-    static String hideBarriersComment =
+    static final String hideBarriersComment =
             "### Barrier Options\n" +
             "\n" +
             "# Use extra packets to hide barriers when they are far away\n" +
             "# This may have a medium performance impact, primarily fps\n";
 
-    static String movePlayerWithBarrierComment =
+    static final String movePlayerWithBarrierComment =
             "# Move players who are near the door in accordance with the direction of the door\n" +
             "# This may have a small performance impact, primarily tps\n";
 
-    static String checkForUpdatesComment =
+    static final String checkForUpdatesComment =
             "### Other Options\n" +
             "\n" +
             "# Whether or not to check for updates via https://modrinth.com/\n" +
@@ -92,17 +95,19 @@ public class Config {
     public static void load() {
         YamlConfiguration config = new YamlConfiguration();
         try {
-            if (PLUGIN.getDataFolder().mkdirs()) PLUGIN.getLogger().info("Created data folder");
+            if (PLUGIN.getDataFolder().mkdirs()) {
+                PLUGIN.getLogger().info("Created data folder");
+            }
             if (!configFile.createNewFile()) {
                 try (FileInputStream input = new FileInputStream(configFile)) {
-                    config.loadFromString(new String(input.readAllBytes()));
+                    config.loadFromString(new String(input.readAllBytes(), StandardCharsets.UTF_8));
                 } catch (InvalidConfigurationException e) {
                     throw new RuntimeException(e);
                 }
             } else {
                 write();
                 try (FileInputStream input = new FileInputStream(configFile)) {
-                    config.loadFromString(new String(input.readAllBytes()));
+                    config.loadFromString(new String(input.readAllBytes(), StandardCharsets.UTF_8));
                 } catch (InvalidConfigurationException e) {
                     throw new RuntimeException(e);
                 }
@@ -111,10 +116,8 @@ public class Config {
             throw new RuntimeException(e);
         }
 
-        // Whether the config needs to be upgraded, if set to true the config will be rewritten to disk
         boolean needToUpgrade = false;
 
-        // Get CollisionMethod
         if (config.contains("method")) {
             String methodConfig = config.getString("method");
             if (methodConfig == null) {
@@ -122,36 +125,13 @@ public class Config {
                 collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.safeValueOf(config.getString("method.drawbridge", CollisionMethod.getDefaultValue().name())));
                 collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.safeValueOf(config.getString("method.portcullis", CollisionMethod.getDefaultValue().name())));
                 collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.safeValueOf(config.getString("method.sliding", CollisionMethod.getDefaultValue().name())));
-            }
-            else {
-                switch (methodConfig.toUpperCase()) {
-                    case "BARRIER":
-                        collisionMethod.put(DoorType.DOOR, CollisionMethod.BARRIER);
-                        collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.BARRIER);
-                        collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.BARRIER);
-                        collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.BARRIER);
-                        needToUpgrade = true;
-                        break;
-                    case "SHULKER":
-                        collisionMethod.put(DoorType.DOOR, CollisionMethod.SHULKER);
-                        collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.SHULKER);
-                        collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.SHULKER);
-                        collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.SHULKER);
-                        needToUpgrade = true;
-                        break;
-                    default:
-                        collisionMethod.put(DoorType.DOOR, CollisionMethod.safeValueOf(config.getString("method.door", CollisionMethod.getDefaultValue().name())));
-                        collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.safeValueOf(config.getString("method.drawbridge", CollisionMethod.getDefaultValue().name())));
-                        collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.safeValueOf(config.getString("method.portcullis", CollisionMethod.getDefaultValue().name())));
-                        collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.safeValueOf(config.getString("method.sliding", CollisionMethod.getDefaultValue().name())));
-                        if (!(config.contains("method.door")
-                                && config.contains("method.drawbridge")
-                                && config.contains("method.portcullis")
-                                && config.contains("method.sliding"))) {
-                            needToUpgrade = true;
-                        }
-                        break;
-                }
+            } else {
+                CollisionMethod parsed = CollisionMethod.safeValueOf(methodConfig);
+                collisionMethod.put(DoorType.DOOR, parsed);
+                collisionMethod.put(DoorType.DRAWBRIDGE, parsed);
+                collisionMethod.put(DoorType.PORTCULLIS, parsed);
+                collisionMethod.put(DoorType.SLIDINGDOOR, parsed);
+                needToUpgrade = true;
             }
         } else {
             warnMissing("method");
@@ -162,84 +142,73 @@ public class Config {
             needToUpgrade = true;
         }
 
-        // Get movePlayerWithShulker
-        if (config.contains("move-player-with-shulker"))
+        if (config.contains("move-player-with-shulker")) {
             movePlayerWithShulker = config.getBoolean("move-player-with-shulker");
-        else {
+        } else {
             warnMissing("move-player-with-shulker");
             needToUpgrade = true;
         }
 
-        // Get moveEntityWithShulker
-        if (config.contains("move-entity-with-shulker"))
+        if (config.contains("move-entity-with-shulker")) {
             moveEntityWithShulker = config.getBoolean("move-entity-with-shulker");
-        else {
+        } else {
             warnMissing("move-entity-with-shulker");
             needToUpgrade = true;
         }
 
-        // Get correctEndingClipping
-        if (config.contains("correct-ending-clipping"))
+        if (config.contains("correct-ending-clipping")) {
             correctEndingClipping = config.getBoolean("correct-ending-clipping");
-        else {
+        } else {
             warnMissing("correct-ending-clipping");
             needToUpgrade = true;
         }
 
-        // Get cullDistantShulkers
-        if (config.contains("cull-distant-shulkers"))
+        if (config.contains("cull-distant-shulkers")) {
             cullDistantShulkers = config.getBoolean("cull-distant-shulkers");
-        else {
+        } else {
             warnMissing("cull-distant-shulkers");
             needToUpgrade = true;
         }
 
-        // Get shulkerCullDistance
-        if (config.contains("shulker-cull-distance"))
+        if (config.contains("shulker-cull-distance")) {
             shulkerCullDistance = config.getInt("shulker-cull-distance");
-        else {
+        } else {
             warnMissing("shulker-cull-distance");
             needToUpgrade = true;
         }
 
-        // Get spawnShulkersOnDoor
-        if (config.contains("spawn-shulkers-on-door"))
+        if (config.contains("spawn-shulkers-on-door")) {
             spawnShulkersOnDoor = config.getBoolean("spawn-shulkers-on-door");
-        else {
+        } else {
             warnMissing("spawn-shulkers-on-door");
             needToUpgrade = true;
         }
 
-        // Get playerSunkenIntoShulkerYExtra
-        if (config.contains("player-sunken-into-shulker-y-extra"))
+        if (config.contains("player-sunken-into-shulker-y-extra")) {
             playerSunkenIntoShulkerYExtra = config.getDouble("player-sunken-into-shulker-y-extra");
-        else  {
+        } else {
             warnMissing("player-sunken-into-shulker-y-extra");
             needToUpgrade = true;
         }
 
-        // Get hideBarriers
-        if (config.contains("hide-barriers"))
+        if (config.contains("hide-barriers")) {
             hideBarriers = config.getBoolean("hide-barriers");
-        else {
+        } else {
             warnMissing("hide-barriers");
             needToUpgrade = true;
         }
 
-        // Get movePlayerWithBarrier
         if (config.contains("move-players")) {
             warnUpgrade("move-players", "move-player-with-barrier");
             movePlayerWithBarrier = config.getBoolean("move-players");
             needToUpgrade = true;
         } else if (config.contains("move-player-with-barrier")) {
             movePlayerWithBarrier = config.getBoolean("move-player-with-barrier");
-        }
-        else {
+        } else {
             warnMissing("move-player-with-barrier");
             needToUpgrade = true;
         }
 
-        // Get checkForUpdates
         if (config.contains("check-for-updates")) {
             checkForUpdates = config.getBoolean("check-for-updates");
         } else {
@@ -247,15 +216,11 @@ public class Config {
             needToUpgrade = true;
         }
 
-        // Write updated config if necessary
-        if (needToUpgrade) write();
+        if (needToUpgrade) {
+            write();
+        }
     }
 
-    /**
-     * Print a warning to console about upgrading config keys
-     * @param oldKey The original key that the config was found to be using
-     * @param newKey The new key that config uses now
-     */
     private static void warnUpgrade(String oldKey, String newKey) {
         PLUGIN.getLogger().warning("Found legacy key: " + oldKey);
         PLUGIN.getLogger().warning("It will be upgraded to: " + newKey);
@@ -269,58 +234,43 @@ public class Config {
     private static void write() {
         try (FileOutputStream output = new FileOutputStream(configFile, false)) {
             String builder =
-                    ""+
-                            collisionMethodComment +
-                            "method:" +
-                            "\n  door: " +
-                            collisionMethod.getOrDefault(DoorType.DOOR, CollisionMethod.getDefaultValue()) +
-                            "\n  drawbridge: " +
-                            collisionMethod.getOrDefault(DoorType.DRAWBRIDGE, CollisionMethod.getDefaultValue()) +
-                            "\n  portcullis: " +
-                            collisionMethod.getOrDefault(DoorType.PORTCULLIS, CollisionMethod.getDefaultValue()) +
-                            "\n  sliding: " +
-                            collisionMethod.getOrDefault(DoorType.SLIDINGDOOR, CollisionMethod.getDefaultValue()) +
-                            "\n\n" +
-                            movePlayerWithShulkerComment +
-                            "move-player-with-shulker: " +
-                            moveEntityWithShulker +
-                            "\n\n" +
-                            moveEntityWithShulkerComment +
-                            "move-entity-with-shulker: " +
-                            moveEntityWithShulker +
-                            "\n\n" +
-                            correctEndingClippingComment +
-                            "correct-ending-clipping: " +
-                            correctEndingClipping +
-                            "\n\n" +
-                            cullDistantShulkersComment +
-                            "cull-distant-shulkers: " +
-                            cullDistantShulkers +
-                            "\n\n" +
-                            shulkerCullDistanceComment +
-                            "shulker-cull-distance: " +
-                            shulkerCullDistance +
-                            "\n\n" +
-                            spawnShulkersOnDoorComment +
-                            "spawn-shulkers-on-door: " +
-                            spawnShulkersOnDoor +
-                            "\n\n" +
-                            playerSunkenIntoShulkerYExtraComment +
-                            "player-sunken-into-shulker-y-extra: " +
-                            playerSunkenIntoShulkerYExtra +
-                            "\n\n" +
-                            hideBarriersComment +
-                            "hide-barriers: " +
-                            hideBarriers +
-                            "\n\n" +
-                            movePlayerWithBarrierComment +
-                            "move-player-with-barrier: " +
-                            movePlayerWithBarrier +
-                            "\n\n" +
-                            checkForUpdatesComment +
-                            "check-for-updates: " +
-                            checkForUpdates +
-                            "\n";
+                    collisionMethodComment +
+                    "method:" +
+                    "\n  door: " + collisionMethod.getOrDefault(DoorType.DOOR, CollisionMethod.getDefaultValue()) +
+                    "\n  drawbridge: " + collisionMethod.getOrDefault(DoorType.DRAWBRIDGE, CollisionMethod.getDefaultValue()) +
+                    "\n  portcullis: " + collisionMethod.getOrDefault(DoorType.PORTCULLIS, CollisionMethod.getDefaultValue()) +
+                    "\n  sliding: " + collisionMethod.getOrDefault(DoorType.SLIDINGDOOR, CollisionMethod.getDefaultValue()) +
+                    "\n\n" +
+                    movePlayerWithShulkerComment +
+                    "move-player-with-shulker: " + movePlayerWithShulker +
+                    "\n\n" +
+                    moveEntityWithShulkerComment +
+                    "move-entity-with-shulker: " + moveEntityWithShulker +
+                    "\n\n" +
+                    correctEndingClippingComment +
+                    "correct-ending-clipping: " + correctEndingClipping +
+                    "\n\n" +
+                    cullDistantShulkersComment +
+                    "cull-distant-shulkers: " + cullDistantShulkers +
+                    "\n\n" +
+                    shulkerCullDistanceComment +
+                    "shulker-cull-distance: " + shulkerCullDistance +
+                    "\n\n" +
+                    spawnShulkersOnDoorComment +
+                    "spawn-shulkers-on-door: " + spawnShulkersOnDoor +
+                    "\n\n" +
+                    playerSunkenIntoShulkerYExtraComment +
+                    "player-sunken-into-shulker-y-extra: " + playerSunkenIntoShulkerYExtra +
+                    "\n\n" +
+                    hideBarriersComment +
+                    "hide-barriers: " + hideBarriers +
+                    "\n\n" +
+                    movePlayerWithBarrierComment +
+                    "move-player-with-barrier: " + movePlayerWithBarrier +
+                    "\n\n" +
+                    checkForUpdatesComment +
+                    "check-for-updates: " + checkForUpdates +
+                    "\n";
             output.write(builder.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new RuntimeException(e);

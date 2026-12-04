@@ -1,64 +1,100 @@
 package net.bonn2.bigdoorsphysics.barriermethod;
 
 import net.bonn2.bigdoorsphysics.util.Config;
+import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.util.BoundingBox;
-
-import java.util.Objects;
+import org.jetbrains.annotations.NotNull;
 
 import static net.bonn2.bigdoorsphysics.BigDoorsPhysics.PLUGIN;
 
 public class ColliderBlock {
+
     public final Location location;
     public final Location direction;
-    private BlockData oldBlock;
+    private volatile BlockData oldBlock;
 
     /**
-     * @param location The position to place the block
-     * @param direction A location that describes the direction that the block should try to push the player
-     *                  <br>It will attempt to push the player horizontally first, and after it pushes the player in one direction it will stop trying to move them.</br>
+     * @param location  The position to place the block.
+     * @param direction A vector-like offset describing the direction that the block should try to push the player.
      */
-    public ColliderBlock(Location location, Location direction) {
+    public ColliderBlock(@NotNull Location location, @NotNull Location direction) {
         this.location = location;
         this.direction = direction;
     }
 
     public void place() {
-        oldBlock = location.getWorld().getBlockAt(location).getBlockData();
-        if (location.getWorld().getBlockAt(location).getType().isSolid()) return;
-        location.getWorld().getBlockAt(location).setBlockData(Material.BARRIER.createBlockData());
+        World world = location.getWorld();
+        if (world == null) {
+            return;
+        }
+        Block targetBlock = world.getBlockAt(location);
+        oldBlock = targetBlock.getBlockData();
+        if (targetBlock.getType().isSolid()) {
+            return;
+        }
+        targetBlock.setBlockData(Material.BARRIER.createBlockData(), false);
+
         if (Config.hideBarriers()) {
-            // Hide block from distant players
-            // Todo: use protocol lib for this to optimize the packets
+            BlockData airData = Material.AIR.createBlockData();
             for (Player player : PLUGIN.getServer().getOnlinePlayers()) {
-                if (!player.getWorld().equals(location.getWorld())) continue;
-                double distance = location.distance(player.getLocation());
-                if (distance > 3 && distance < 128)
-                    player.sendBlockChange(location, Material.AIR.createBlockData());
+                SchedulerUtil.runOnEntity(PLUGIN, player, () -> {
+                    if (!player.isOnline() || !player.getWorld().equals(world)) {
+                        return;
+                    }
+                    double distance = location.distance(player.getLocation());
+                    if (distance > 3 && distance < 128) {
+                        player.sendBlockChange(location, airData);
+                    }
+                });
             }
         }
-        if (Objects.equals(direction, new Location(location.getWorld(), 0, 0, 0))) return;
-        // Handle clipping players
-        for (Player player : location.getWorld().getPlayers()) {
-            if (new BoundingBox(
-                    location.getBlockX(),
-                    location.getBlockY(),
-                    location.getBlockZ(),
-                    location.getBlockX() + 1,
-                    location.getBlockY() + 1,
-                    location.getBlockZ() + 1
-            ).overlaps(player.getBoundingBox())
-            && !location.getWorld().getBlockAt(location.clone().add(direction)).getType().isSolid()) {
-                player.teleport(player.getLocation().clone().add(direction));
+
+        if (direction.getX() == 0 && direction.getY() == 0 && direction.getZ() == 0) {
+            return;
+        }
+
+        Location pushTargetBlockLoc = location.clone().add(direction);
+        boolean pushDestinationFree = !Bukkit.isOwnedByCurrentRegion(pushTargetBlockLoc)
+                || !world.getBlockAt(pushTargetBlockLoc).getType().isSolid();
+        if (!pushDestinationFree) {
+            return;
+        }
+
+        BoundingBox blockBox = new BoundingBox(
+                location.getBlockX(),
+                location.getBlockY(),
+                location.getBlockZ(),
+                location.getBlockX() + 1,
+                location.getBlockY() + 1,
+                location.getBlockZ() + 1
+        );
+
+        for (Player player : world.getNearbyPlayers(location, 2.0, 2.0, 2.0)) {
+            if (blockBox.overlaps(player.getBoundingBox())) {
+                SchedulerUtil.runOnEntity(PLUGIN, player, () -> {
+                    if (player.isOnline()) {
+                        player.teleportAsync(player.getLocation().add(direction));
+                    }
+                });
             }
         }
     }
 
     public void remove() {
-        if (location.getBlock().getType() == Material.BARRIER && !oldBlock.getMaterial().isSolid())
-            location.getWorld().getBlockAt(location).setBlockData(oldBlock);
+        World world = location.getWorld();
+        if (world == null || oldBlock == null) {
+            return;
+        }
+        Block block = world.getBlockAt(location);
+        if (block.getType() == Material.BARRIER && !oldBlock.getMaterial().isSolid()) {
+            block.setBlockData(oldBlock, false);
+        }
     }
 }

@@ -1,11 +1,12 @@
 name: BigDoorsPhysics
 version: '${version}'
 main: net.bonn2.bigdoorsphysics.BigDoorsPhysics
-api-version: 1.16
+api-version: '1.21'
+folia-supported: true
 depend: [ BigDoors ]
-softdepend: [ ProtocolLib ]
+softdepend: [ packetevents ]
 authors: [ bonn2 ]
-description: Add collisions to the BigDoors plugin
+description: Add collisions to the BigDoors plugin (1.21.11 Folia/Paper port)
 commands:
   killbigdoorsphysicsentities:
     description: Kill all entities created by the BigDoorsPhysics plugin

@@ -1,7 +1,1 @@
 rootProject.name = 'BigDoorsPhysics'
-include 'versions'
-include 'versions:v1_16_3'
-include 'versions:v1_19'
-include 'versions:v1_19_3'
-include 'versions:v1_20_2-spigot'
-include 'versions:v1_20_2'
