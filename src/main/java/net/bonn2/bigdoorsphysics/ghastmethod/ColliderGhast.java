@@ -36,6 +36,8 @@ public class ColliderGhast {
     private final Location spawnLocation;
     private final double scale;
     private final Entity anchorBlock;
+    private final @Nullable Entity secondAnchorBlock;
+    private final double secondAnchorWeight;
     private final Vector anchorOffset;
     private final boolean logCloseError;
     private final AtomicInteger tickCounter = new AtomicInteger(0);
@@ -52,7 +54,7 @@ public class ColliderGhast {
             @NotNull Entity anchorBlock,
             @NotNull Vector anchorOffset
     ) {
-        this(spawnLocation, scale, anchorBlock, anchorOffset, false);
+        this(spawnLocation, scale, anchorBlock, null, 0.0, anchorOffset, false);
     }
 
     public ColliderGhast(
@@ -62,9 +64,23 @@ public class ColliderGhast {
             @NotNull Vector anchorOffset,
             boolean logCloseError
     ) {
+        this(spawnLocation, scale, anchorBlock, null, 0.0, anchorOffset, logCloseError);
+    }
+
+    public ColliderGhast(
+            @NotNull Location spawnLocation,
+            double scale,
+            @NotNull Entity anchorBlock,
+            @Nullable Entity secondAnchorBlock,
+            double secondAnchorWeight,
+            @NotNull Vector anchorOffset,
+            boolean logCloseError
+    ) {
         this.spawnLocation = spawnLocation.clone();
         this.scale = scale;
         this.anchorBlock = anchorBlock;
+        this.secondAnchorBlock = secondAnchorBlock;
+        this.secondAnchorWeight = secondAnchorWeight;
         this.anchorOffset = anchorOffset.clone();
         this.logCloseError = logCloseError;
     }
@@ -169,8 +185,17 @@ public class ColliderGhast {
         Location initialTarget = yBias != 0.0
                 ? spawnLocation.clone().add(0.0, yBias, 0.0)
                 : spawnLocation.clone();
-        if (Bukkit.isOwnedByCurrentRegion(anchorBlock) && anchorBlock.isValid()) {
-            this.prevAnchorLoc = anchorBlock.getLocation().clone();
+        if (secondAnchorBlock == null) {
+            if (Bukkit.isOwnedByCurrentRegion(anchorBlock) && anchorBlock.isValid()) {
+                this.prevAnchorLoc = anchorBlock.getLocation().clone();
+            }
+        } else if (Bukkit.isOwnedByCurrentRegion(anchorBlock) && anchorBlock.isValid()
+                && Bukkit.isOwnedByCurrentRegion(secondAnchorBlock) && secondAnchorBlock.isValid()) {
+            this.prevAnchorLoc = interpolateLocation(
+                    anchorBlock.getLocation(),
+                    secondAnchorBlock.getLocation(),
+                    secondAnchorWeight
+            );
         }
 
         HappyGhast spawned = world.spawn(initialTarget, HappyGhast.class, entity -> configurePlatformGhast(entity, scale));
@@ -198,24 +223,73 @@ public class ColliderGhast {
             return;
         }
 
-        if (Bukkit.isOwnedByCurrentRegion(anchorBlock)) {
-            if (!anchorBlock.isValid()) {
+        if (secondAnchorBlock == null) {
+            if (Bukkit.isOwnedByCurrentRegion(anchorBlock)) {
+                if (!anchorBlock.isValid()) {
+                    return;
+                }
+                updateFromAnchorLocation(currentGhast, anchorBlock.getLocation());
+            } else {
+                anchorBlock.getScheduler().run(PLUGIN, anchorTask -> {
+                    if (stopped || !anchorBlock.isValid()) {
+                        return;
+                    }
+                    Location anchorLoc = anchorBlock.getLocation();
+                    currentGhast.getScheduler().run(PLUGIN, ghastTask -> {
+                        if (!stopped && currentGhast.isValid()) {
+                            updateFromAnchorLocation(currentGhast, anchorLoc);
+                        }
+                    }, null);
+                }, null);
+            }
+            return;
+        }
+
+        if (Bukkit.isOwnedByCurrentRegion(anchorBlock) && Bukkit.isOwnedByCurrentRegion(secondAnchorBlock)) {
+            if (!anchorBlock.isValid() || !secondAnchorBlock.isValid()) {
                 return;
             }
-            updateFromAnchorLocation(currentGhast, anchorBlock.getLocation());
+            Location interp = interpolateLocation(
+                    anchorBlock.getLocation(),
+                    secondAnchorBlock.getLocation(),
+                    secondAnchorWeight
+            );
+            updateFromAnchorLocation(currentGhast, interp);
         } else {
-            anchorBlock.getScheduler().run(PLUGIN, anchorTask -> {
+            anchorBlock.getScheduler().run(PLUGIN, firstTask -> {
                 if (stopped || !anchorBlock.isValid()) {
                     return;
                 }
-                Location anchorLoc = anchorBlock.getLocation();
-                currentGhast.getScheduler().run(PLUGIN, ghastTask -> {
-                    if (!stopped && currentGhast.isValid()) {
-                        updateFromAnchorLocation(currentGhast, anchorLoc);
+                Location firstLoc = anchorBlock.getLocation();
+                secondAnchorBlock.getScheduler().run(PLUGIN, secondTask -> {
+                    if (stopped || !secondAnchorBlock.isValid()) {
+                        return;
                     }
+                    Location interp = interpolateLocation(
+                            firstLoc,
+                            secondAnchorBlock.getLocation(),
+                            secondAnchorWeight
+                    );
+                    currentGhast.getScheduler().run(PLUGIN, ghastTask -> {
+                        if (!stopped && currentGhast.isValid()) {
+                            updateFromAnchorLocation(currentGhast, interp);
+                        }
+                    }, null);
                 }, null);
             }, null);
         }
+    }
+
+    private static @NotNull Location interpolateLocation(@NotNull Location a, @NotNull Location b, double weight) {
+        double wA = 1.0 - weight;
+        return new Location(
+                a.getWorld(),
+                a.getX() * wA + b.getX() * weight,
+                a.getY() * wA + b.getY() * weight,
+                a.getZ() * wA + b.getZ() * weight,
+                0.0f,
+                0.0f
+        );
     }
 
     private void updateFromAnchorLocation(@NotNull HappyGhast currentGhast, @NotNull Location anchorLoc) {

@@ -19,6 +19,8 @@ public class Config {
     static final File configFile = new File(PLUGIN.getDataFolder(), "config.yml");
 
     static final Map<DoorType, CollisionMethod> collisionMethod = new ConcurrentHashMap<>(4);
+    static volatile double ghastScale = 0.25;
+    static volatile int ghastDrawbridgeSubdivisions = 2;
     static volatile boolean mergeGhastBoxes = false;
     static volatile int maxGhastBoxSize = 4;
     static volatile boolean useGhastCollisionTeam = false;
@@ -45,9 +47,15 @@ public class Config {
             "# HAPPY_GHAST is the default on 1.21.6+; SHULKER and BARRIER remain available as fallbacks\n" +
             "# Any invalid selection will be set to the default for your version\n";
 
-    static final String mergeGhastBoxesComment =
+    static final String ghastScaleComment =
             "### Happy Ghast Options\n" +
             "\n" +
+            "# Scale attribute for single-block happy ghast colliders (0.25 = exact 1x1x1 hitbox; try 0.26 for slight overlap)\n";
+
+    static final String ghastDrawbridgeSubdivisionsComment =
+            "# Drawbridge length subdivisions between adjacent blocks (1 = none, 2 = 1 midpoint box between each pair)\n";
+
+    static final String mergeGhastBoxesComment =
             "# Merge adjacent blocks on linear doors (portcullis, sliding) into fewer larger happy ghast boxes\n";
 
     static final String maxGhastBoxSizeComment =
@@ -176,6 +184,20 @@ public class Config {
             collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.getDefaultValue());
             collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.getDefaultValue());
             collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.getDefaultValue());
+            needToUpgrade = true;
+        }
+
+        if (config.contains("ghast-scale")) {
+            ghastScale = Math.max(0.0625, Math.min(2.0, config.getDouble("ghast-scale")));
+        } else {
+            warnMissing("ghast-scale");
+            needToUpgrade = true;
+        }
+
+        if (config.contains("ghast-drawbridge-subdivisions")) {
+            ghastDrawbridgeSubdivisions = Math.max(1, Math.min(8, config.getInt("ghast-drawbridge-subdivisions")));
+        } else {
+            warnMissing("ghast-drawbridge-subdivisions");
             needToUpgrade = true;
         }
 
@@ -341,6 +363,12 @@ public class Config {
                     "\n  portcullis: " + collisionMethod.getOrDefault(DoorType.PORTCULLIS, CollisionMethod.getDefaultValue()) +
                     "\n  sliding: " + collisionMethod.getOrDefault(DoorType.SLIDINGDOOR, CollisionMethod.getDefaultValue()) +
                     "\n\n" +
+                    ghastScaleComment +
+                    "ghast-scale: " + ghastScale +
+                    "\n\n" +
+                    ghastDrawbridgeSubdivisionsComment +
+                    "ghast-drawbridge-subdivisions: " + ghastDrawbridgeSubdivisions +
+                    "\n\n" +
                     mergeGhastBoxesComment +
                     "merge-ghast-boxes: " + mergeGhastBoxes +
                     "\n\n" +
@@ -446,6 +474,14 @@ public class Config {
 
     public static boolean movePlayerWithBarrier() {
         return movePlayerWithBarrier;
+    }
+
+    public static double ghastScale() {
+        return ghastScale;
+    }
+
+    public static int ghastDrawbridgeSubdivisions() {
+        return ghastDrawbridgeSubdivisions;
     }
 
     public static boolean mergeGhastBoxes() {

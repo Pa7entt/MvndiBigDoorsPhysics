@@ -10,10 +10,12 @@ import nl.pim16aap2.bigDoors.events.DoorEventToggle;
 import nl.pim16aap2.bigDoors.events.DoorEventToggleEnd;
 import nl.pim16aap2.bigDoors.events.DoorEventToggleStart;
 import nl.pim16aap2.bigDoors.moveBlocks.BlockMover;
+import nl.pim16aap2.bigDoors.util.DoorDirection;
 import nl.pim16aap2.bigDoors.util.DoorType;
 import nl.pim16aap2.bigDoors.util.MyBlockData;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -29,6 +31,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,8 +42,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static net.bonn2.bigdoorsphysics.BigDoorsPhysics.PLUGIN;
 
 public class GhastListener implements Listener {
-
-    private static final double SINGLE_BLOCK_GHAST_SCALE = 0.25; // 4.0 * 0.25 = 1x1x1 block
 
     private final Map<Long, List<ColliderGhast>> COLLIDERS = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledTask> INIT_TASKS = new ConcurrentHashMap<>();
@@ -188,6 +189,7 @@ public class GhastListener implements Listener {
         }
 
         Entity tipBlock = isDrawbridgeClose ? selectFurthestBlock(readyFBlocks, door.getEngine()) : null;
+        double unitScale = Config.ghastScale();
 
         List<ColliderGhast> unitColliders = new ArrayList<>(readyFBlocks.size());
         List<ColliderGhast> syncedList = Collections.synchronizedList(unitColliders);
@@ -199,7 +201,7 @@ public class GhastListener implements Listener {
                 Location blockBottomCenter = toBlockBottomCenter(fBlock.getLocation());
                 ColliderGhast collider = new ColliderGhast(
                         blockBottomCenter,
-                        SINGLE_BLOCK_GHAST_SCALE,
+                        unitScale,
                         fBlock,
                         new Vector(0, 0, 0),
                         logThisBlock
@@ -214,7 +216,7 @@ public class GhastListener implements Listener {
                     Location blockBottomCenter = toBlockBottomCenter(fBlock.getLocation());
                     ColliderGhast collider = new ColliderGhast(
                             blockBottomCenter,
-                            SINGLE_BLOCK_GHAST_SCALE,
+                            unitScale,
                             fBlock,
                             new Vector(0, 0, 0),
                             logThisBlock
@@ -224,6 +226,126 @@ public class GhastListener implements Listener {
                 }, null);
             }
         }
+
+        if (doorType == DoorType.DRAWBRIDGE && Config.ghastDrawbridgeSubdivisions() > 1) {
+            addDrawbridgeSubdivisions(door, doorBlocks, unitScale, syncedList);
+        }
+    }
+
+    private void addDrawbridgeSubdivisions(
+            @NotNull Door door,
+            @NotNull List<MyBlockData> doorBlocks,
+            double unitScale,
+            @NotNull List<ColliderGhast> syncedList
+    ) {
+        int subdivisions = Config.ghastDrawbridgeSubdivisions();
+        if (subdivisions <= 1) {
+            return;
+        }
+        World world = door.getMinimum().getWorld();
+        if (world == null) {
+            return;
+        }
+
+        Map<CellKey, Entity> blockGrid = new HashMap<>(doorBlocks.size());
+        for (MyBlockData blockData : doorBlocks) {
+            Entity fBlock = blockData.getFBlock();
+            if (fBlock == null) {
+                continue;
+            }
+            int bx = (int) Math.floor(blockData.getStartX());
+            int by = (int) Math.floor(blockData.getStartY());
+            int bz = (int) Math.floor(blockData.getStartZ());
+            blockGrid.put(new CellKey(bx, by, bz), fBlock);
+        }
+
+        if (blockGrid.size() < 2) {
+            return;
+        }
+
+        int pairsX = countPairs(blockGrid, 1, 0, 0);
+        int pairsY = countPairs(blockGrid, 0, 1, 0);
+        int pairsZ = countPairs(blockGrid, 0, 0, 1);
+
+        int lenDx = 0;
+        int lenDy = 0;
+        int lenDz = 0;
+        if (!door.isOpen() && pairsY > 0) {
+            lenDy = 1;
+        } else {
+            DoorDirection engSide = door.getEngSide();
+            if (engSide == null) {
+                engSide = door.getLookingDir();
+            }
+            boolean hingeNS = (engSide == DoorDirection.NORTH || engSide == DoorDirection.SOUTH);
+            if (hingeNS) {
+                if (pairsZ > 0 || pairsX == 0) {
+                    lenDz = 1;
+                } else {
+                    lenDx = 1;
+                }
+            } else {
+                if (pairsX > 0 || pairsZ == 0) {
+                    lenDx = 1;
+                } else {
+                    lenDz = 1;
+                }
+            }
+        }
+
+        if (countPairs(blockGrid, lenDx, lenDy, lenDz) == 0) {
+            return;
+        }
+
+        for (Map.Entry<CellKey, Entity> entry : blockGrid.entrySet()) {
+            CellKey key = entry.getKey();
+            Entity fBlockA = entry.getValue();
+            Entity fBlockB = blockGrid.get(new CellKey(key.x() + lenDx, key.y() + lenDy, key.z() + lenDz));
+            if (fBlockB == null) {
+                continue;
+            }
+
+            double ax = key.x() + 0.5;
+            double ay = key.y();
+            double az = key.z() + 0.5;
+            double bx = key.x() + lenDx + 0.5;
+            double by = key.y() + lenDy;
+            double bz = key.z() + lenDz + 0.5;
+
+            for (int s = 1; s < subdivisions; s++) {
+                double weight = (double) s / subdivisions;
+                double wA = 1.0 - weight;
+                Location spawnMid = new Location(
+                        world,
+                        ax * wA + bx * weight,
+                        ay * wA + by * weight,
+                        az * wA + bz * weight,
+                        0.0f,
+                        0.0f
+                );
+                ColliderGhast midCollider = new ColliderGhast(
+                        spawnMid,
+                        unitScale,
+                        fBlockA,
+                        fBlockB,
+                        weight,
+                        new Vector(0, 0, 0),
+                        false
+                );
+                syncedList.add(midCollider);
+                SchedulerUtil.runOnRegion(PLUGIN, spawnMid, midCollider::spawnAndStart);
+            }
+        }
+    }
+
+    private static int countPairs(@NotNull Map<CellKey, Entity> grid, int dx, int dy, int dz) {
+        int count = 0;
+        for (CellKey key : grid.keySet()) {
+            if (grid.containsKey(new CellKey(key.x() + dx, key.y() + dy, key.z() + dz))) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static @Nullable Entity selectFurthestBlock(@NotNull List<Entity> fBlocks, @Nullable Location engine) {
@@ -306,10 +428,11 @@ public class GhastListener implements Listener {
             }
         }
 
+        double unitScale = Config.ghastScale();
         for (BlockCell cell : remaining.values()) {
             result.add(new ColliderGhast(
                     cell.loc(),
-                    SINGLE_BLOCK_GHAST_SCALE,
+                    unitScale,
                     cell.fBlock(),
                     new Vector(0, 0, 0)
             ));
