@@ -22,6 +22,11 @@ public class Config {
     static volatile boolean mergeGhastBoxes = false;
     static volatile int maxGhastBoxSize = 4;
     static volatile boolean useGhastCollisionTeam = false;
+    static volatile boolean ghastForceNonCollidable = false;
+    static volatile boolean ghastLeadPrediction = false;
+    static volatile boolean ghastDelayedRemoval = false;
+    static volatile double ghastTopYBias = 0.0;
+    static volatile boolean debugDrawbridgeCloseLog = false;
     static volatile boolean movePlayerWithShulker = true;
     static volatile boolean moveEntityWithShulker = true;
     static volatile boolean correctEndingClipping = true;
@@ -50,6 +55,21 @@ public class Config {
 
     static final String useGhastCollisionTeamComment =
             "# If true, add happy ghasts and players to a scoreboard team with COLLISION_RULE=NEVER instead of using setCollidable(false)\n";
+
+    static final String ghastForceNonCollidableComment =
+            "# If true, setCollidable(false) on happy ghasts even when use-ghast-collision-team is true\n";
+
+    static final String ghastLeadPredictionComment =
+            "# If true, lead the anchor falling block by its per-tick movement delta\n";
+
+    static final String ghastDelayedRemovalComment =
+            "# If true, delay happy ghast removal by 2 ticks on toggle end and run ending clipping cleanup\n";
+
+    static final String ghastTopYBiasComment =
+            "# Vertical offset added to happy ghast height (e.g. 0.01 to raise the top surface slightly; 0.0 for none)\n";
+
+    static final String debugDrawbridgeCloseLogComment =
+            "# If true, log tip ghast-to-block position error every tick while a drawbridge closes\n";
 
     static final String movePlayerWithShulkerComment =
             "### Shulker Options\n" +
@@ -180,6 +200,41 @@ public class Config {
             needToUpgrade = true;
         }
 
+        if (config.contains("ghast-force-non-collidable")) {
+            ghastForceNonCollidable = config.getBoolean("ghast-force-non-collidable");
+        } else {
+            warnMissing("ghast-force-non-collidable");
+            needToUpgrade = true;
+        }
+
+        if (config.contains("ghast-lead-prediction")) {
+            ghastLeadPrediction = config.getBoolean("ghast-lead-prediction");
+        } else {
+            warnMissing("ghast-lead-prediction");
+            needToUpgrade = true;
+        }
+
+        if (config.contains("ghast-delayed-removal")) {
+            ghastDelayedRemoval = config.getBoolean("ghast-delayed-removal");
+        } else {
+            warnMissing("ghast-delayed-removal");
+            needToUpgrade = true;
+        }
+
+        if (config.contains("ghast-top-y-bias")) {
+            ghastTopYBias = config.getDouble("ghast-top-y-bias");
+        } else {
+            warnMissing("ghast-top-y-bias");
+            needToUpgrade = true;
+        }
+
+        if (config.contains("debug-drawbridge-close-log")) {
+            debugDrawbridgeCloseLog = config.getBoolean("debug-drawbridge-close-log");
+        } else {
+            warnMissing("debug-drawbridge-close-log");
+            needToUpgrade = true;
+        }
+
         if (config.contains("move-player-with-shulker")) {
             movePlayerWithShulker = config.getBoolean("move-player-with-shulker");
         } else {
@@ -295,6 +350,21 @@ public class Config {
                     useGhastCollisionTeamComment +
                     "use-ghast-collision-team: " + useGhastCollisionTeam +
                     "\n\n" +
+                    ghastForceNonCollidableComment +
+                    "ghast-force-non-collidable: " + ghastForceNonCollidable +
+                    "\n\n" +
+                    ghastLeadPredictionComment +
+                    "ghast-lead-prediction: " + ghastLeadPrediction +
+                    "\n\n" +
+                    ghastDelayedRemovalComment +
+                    "ghast-delayed-removal: " + ghastDelayedRemoval +
+                    "\n\n" +
+                    ghastTopYBiasComment +
+                    "ghast-top-y-bias: " + ghastTopYBias +
+                    "\n\n" +
+                    debugDrawbridgeCloseLogComment +
+                    "debug-drawbridge-close-log: " + debugDrawbridgeCloseLog +
+                    "\n\n" +
                     movePlayerWithShulkerComment +
                     "move-player-with-shulker: " + movePlayerWithShulker +
                     "\n\n" +
@@ -388,6 +458,26 @@ public class Config {
 
     public static boolean useGhastCollisionTeam() {
         return useGhastCollisionTeam;
+    }
+
+    public static boolean ghastForceNonCollidable() {
+        return ghastForceNonCollidable;
+    }
+
+    public static boolean ghastLeadPrediction() {
+        return ghastLeadPrediction;
+    }
+
+    public static boolean ghastDelayedRemoval() {
+        return ghastDelayedRemoval;
+    }
+
+    public static double ghastTopYBias() {
+        return ghastTopYBias;
+    }
+
+    public static boolean debugDrawbridgeCloseLog() {
+        return debugDrawbridgeCloseLog;
     }
 
     public static boolean checkForUpdates() {

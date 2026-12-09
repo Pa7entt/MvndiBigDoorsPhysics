@@ -76,7 +76,8 @@ public class GhastListener implements Listener {
             return;
         }
 
-        boolean isDrawbridgeClose = (door.getType() == DoorType.DRAWBRIDGE
+        boolean isDrawbridgeClose = (Config.debugDrawbridgeCloseLog()
+                && door.getType() == DoorType.DRAWBRIDGE
                 && startEvent.getToggleType() == DoorEventToggle.ToggleType.CLOSE);
 
         ACTIVE_DOORS.add(doorUid);
@@ -119,9 +120,15 @@ public class GhastListener implements Listener {
             synchronized (colliders) {
                 snapshot = new ArrayList<>(colliders);
             }
-            Set<UUID> adjustedEntities = ConcurrentHashMap.newKeySet();
-            for (ColliderGhast collider : snapshot) {
-                collider.finishAndRemoveAfterDelay(adjustedEntities);
+            if (Config.ghastDelayedRemoval()) {
+                Set<UUID> adjustedEntities = ConcurrentHashMap.newKeySet();
+                for (ColliderGhast collider : snapshot) {
+                    collider.finishAndRemoveAfterDelay(adjustedEntities);
+                }
+            } else {
+                for (ColliderGhast collider : snapshot) {
+                    collider.remove();
+                }
             }
         }
     }

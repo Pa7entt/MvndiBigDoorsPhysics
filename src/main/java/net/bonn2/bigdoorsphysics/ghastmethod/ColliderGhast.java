@@ -30,7 +30,6 @@ public class ColliderGhast {
 
     public static final String CUSTOM_NAME = "BigDoorsPhysicsG";
     public static final String COLLISION_TEAM_NAME = "bdp_ghast_nocollide";
-    private static final double TOP_Y_BIAS = 0.01;
     private static final double MAX_LEAD_DELTA_SQ = 4.0;
     private static final Set<UUID> OWNED_UUIDS = ConcurrentHashMap.newKeySet();
 
@@ -107,10 +106,11 @@ public class ColliderGhast {
         entity.setRemoveWhenFarAway(false);
         entity.setPersistent(false);
 
-        // Always disable server-side soft pushing so ghasts never collide with each other or players
-        entity.setCollidable(false);
         if (Config.useGhastCollisionTeam()) {
+            entity.setCollidable(!Config.ghastForceNonCollidable());
             addEntityToCollisionTeam(entity);
+        } else {
+            entity.setCollidable(false);
         }
 
         AttributeInstance scaleAttr = entity.getAttribute(Attribute.SCALE);
@@ -165,7 +165,10 @@ public class ColliderGhast {
             return;
         }
 
-        Location initialTarget = spawnLocation.clone().add(0.0, TOP_Y_BIAS, 0.0);
+        double yBias = Config.ghastTopYBias();
+        Location initialTarget = yBias != 0.0
+                ? spawnLocation.clone().add(0.0, yBias, 0.0)
+                : spawnLocation.clone();
         if (Bukkit.isOwnedByCurrentRegion(anchorBlock) && anchorBlock.isValid()) {
             this.prevAnchorLoc = anchorBlock.getLocation().clone();
         }
@@ -216,24 +219,29 @@ public class ColliderGhast {
     }
 
     private void updateFromAnchorLocation(@NotNull HappyGhast currentGhast, @NotNull Location anchorLoc) {
+        boolean useLead = Config.ghastLeadPrediction();
+        double yBias = Config.ghastTopYBias();
+
         Vector delta = new Vector(0.0, 0.0, 0.0);
-        Location prevAnchor = this.prevAnchorLoc;
-        if (prevAnchor != null && prevAnchor.getWorld() == anchorLoc.getWorld()) {
-            delta.setX(anchorLoc.getX() - prevAnchor.getX());
-            delta.setY(anchorLoc.getY() - prevAnchor.getY());
-            delta.setZ(anchorLoc.getZ() - prevAnchor.getZ());
-            if (delta.lengthSquared() > MAX_LEAD_DELTA_SQ) {
-                delta.zero();
+        if (useLead || logCloseError) {
+            Location prevAnchor = this.prevAnchorLoc;
+            if (prevAnchor != null && prevAnchor.getWorld() == anchorLoc.getWorld()) {
+                delta.setX(anchorLoc.getX() - prevAnchor.getX());
+                delta.setY(anchorLoc.getY() - prevAnchor.getY());
+                delta.setZ(anchorLoc.getZ() - prevAnchor.getZ());
+                if (delta.lengthSquared() > MAX_LEAD_DELTA_SQ) {
+                    delta.zero();
+                }
             }
+            this.prevAnchorLoc = anchorLoc.clone();
         }
-        this.prevAnchorLoc = anchorLoc.clone();
 
         Location idealBlockLoc = anchorLoc.clone().add(anchorOffset);
         if (logCloseError) {
             int tick = tickCounter.incrementAndGet();
             Location currentGhastLoc = currentGhast.getLocation();
             double dx = currentGhastLoc.getX() - idealBlockLoc.getX();
-            double dy = (currentGhastLoc.getY() - TOP_Y_BIAS) - idealBlockLoc.getY();
+            double dy = (currentGhastLoc.getY() - yBias) - idealBlockLoc.getY();
             double dz = currentGhastLoc.getZ() - idealBlockLoc.getZ();
             double err = Math.sqrt(dx * dx + dy * dy + dz * dz);
             PLUGIN.getLogger().info(String.format(
@@ -255,8 +263,13 @@ public class ColliderGhast {
             ));
         }
 
-        // Lead the block's movement by one per-tick delta and raise the top surface by TOP_Y_BIAS (+0.01)
-        Location nextTarget = idealBlockLoc.add(delta).add(0.0, TOP_Y_BIAS, 0.0);
+        Location nextTarget = idealBlockLoc;
+        if (useLead) {
+            nextTarget.add(delta);
+        }
+        if (yBias != 0.0) {
+            nextTarget.add(0.0, yBias, 0.0);
+        }
         moveIfNeeded(currentGhast, nextTarget);
     }
 
