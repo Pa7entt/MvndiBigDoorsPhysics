@@ -47,6 +47,27 @@ public interface VersionUtil {
         return 21;
     }
 
+    static boolean supportsHappyGhast() {
+        String mcVersion = Bukkit.getMinecraftVersion();
+        String[] parts = mcVersion.split("\\.");
+        if (parts.length < 2) {
+            return false;
+        }
+        try {
+            int major = Integer.parseInt(parts[1].split("-")[0]);
+            if (major > 21) {
+                return true;
+            }
+            if (major < 21) {
+                return false;
+            }
+            int patch = parts.length >= 3 ? Integer.parseInt(parts[2].split("-")[0]) : 0;
+            return patch >= 6;
+        } catch (NumberFormatException ignored) {
+            return false;
+        }
+    }
+
     static boolean isSpigot() {
         return Bukkit.getVersion().toLowerCase().contains("spigot");
     }

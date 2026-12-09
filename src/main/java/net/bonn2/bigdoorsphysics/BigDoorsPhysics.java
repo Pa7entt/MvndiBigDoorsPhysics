@@ -2,6 +2,8 @@ package net.bonn2.bigdoorsphysics;
 
 import net.bonn2.bigdoorsphysics.barriermethod.BarrierListener;
 import net.bonn2.bigdoorsphysics.bstats.Metrics;
+import net.bonn2.bigdoorsphysics.ghastmethod.GhastListener;
+import net.bonn2.bigdoorsphysics.ghastmethod.TestGhastCommand;
 import net.bonn2.bigdoorsphysics.shulkermethod.CommandListener;
 import net.bonn2.bigdoorsphysics.shulkermethod.ShulkerListener;
 import net.bonn2.bigdoorsphysics.shulkermethod.ShulkerPacketEditor;
@@ -21,6 +23,7 @@ public final class BigDoorsPhysics extends JavaPlugin {
     public static VersionUtil VERSION_UTIL;
     public static BarrierListener BARRIER_LISTENER;
     public static ShulkerListener SHULKER_LISTENER;
+    public static GhastListener GHAST_LISTENER;
 
     @Override
     public void onEnable() {
@@ -47,6 +50,9 @@ public final class BigDoorsPhysics extends JavaPlugin {
             SHULKER_LISTENER = new ShulkerListener();
             getServer().getPluginManager().registerEvents(SHULKER_LISTENER, this);
         }
+        // Always register GhastListener so HAPPY_GHAST doors and /testghastplatform entities are protected
+        GHAST_LISTENER = new GhastListener();
+        getServer().getPluginManager().registerEvents(GHAST_LISTENER, this);
 
         metrics.addCustomChart(new Metrics.SimplePie("door_method", () -> Config.getCollisionMethod().getOrDefault(DoorType.DOOR, CollisionMethod.NONE).name()));
         metrics.addCustomChart(new Metrics.SimplePie("drawbridge_method", () -> Config.getCollisionMethod().getOrDefault(DoorType.DRAWBRIDGE, CollisionMethod.NONE).name()));
@@ -57,6 +63,10 @@ public final class BigDoorsPhysics extends JavaPlugin {
         PluginCommand killCmd = getCommand("killbigdoorsphysicsentities");
         if (killCmd != null) {
             killCmd.setExecutor(new CommandListener());
+        }
+        PluginCommand testGhastCmd = getCommand("testghastplatform");
+        if (testGhastCmd != null) {
+            testGhastCmd.setExecutor(new TestGhastCommand());
         }
 
         if (getServer().getPluginManager().isPluginEnabled("packetevents")) {
@@ -74,11 +84,15 @@ public final class BigDoorsPhysics extends JavaPlugin {
         getLogger().info("Removing leftover colliders");
         SchedulerUtil.cancelAllTasks(this);
         ShulkerPacketEditor.unregister();
+        TestGhastCommand.shutdown();
         if (BARRIER_LISTENER != null) {
             BARRIER_LISTENER.shutdown();
         }
         if (SHULKER_LISTENER != null) {
             SHULKER_LISTENER.shutdown();
+        }
+        if (GHAST_LISTENER != null) {
+            GHAST_LISTENER.shutdown();
         }
     }
 }

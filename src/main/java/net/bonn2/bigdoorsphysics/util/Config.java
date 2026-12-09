@@ -19,6 +19,8 @@ public class Config {
     static final File configFile = new File(PLUGIN.getDataFolder(), "config.yml");
 
     static final Map<DoorType, CollisionMethod> collisionMethod = new ConcurrentHashMap<>(4);
+    static volatile boolean mergeGhastBoxes = true;
+    static volatile int maxGhastBoxSize = 4;
     static volatile boolean movePlayerWithShulker = true;
     static volatile boolean moveEntityWithShulker = true;
     static volatile boolean correctEndingClipping = true;
@@ -33,8 +35,17 @@ public class Config {
 
     static final String collisionMethodComment =
             "# How the plugin should create the colliders\n" +
-            "# Valid options: BARRIER, SHULKER, NONE\n" +
+            "# Valid options: HAPPY_GHAST, SHULKER, BARRIER, NONE\n" +
+            "# HAPPY_GHAST is the default on 1.21.6+; SHULKER and BARRIER remain available as fallbacks\n" +
             "# Any invalid selection will be set to the default for your version\n";
+
+    static final String mergeGhastBoxesComment =
+            "### Happy Ghast Options\n" +
+            "\n" +
+            "# Merge adjacent blocks on linear doors (portcullis, sliding) into fewer larger happy ghast boxes\n";
+
+    static final String maxGhastBoxSizeComment =
+            "# Maximum merged happy ghast box size in blocks (1 to 4, where 4 = scale 1.0)\n";
 
     static final String movePlayerWithShulkerComment =
             "### Shulker Options\n" +
@@ -144,6 +155,20 @@ public class Config {
             needToUpgrade = true;
         }
 
+        if (config.contains("merge-ghast-boxes")) {
+            mergeGhastBoxes = config.getBoolean("merge-ghast-boxes");
+        } else {
+            warnMissing("merge-ghast-boxes");
+            needToUpgrade = true;
+        }
+
+        if (config.contains("max-ghast-box-size")) {
+            maxGhastBoxSize = Math.max(1, Math.min(4, config.getInt("max-ghast-box-size")));
+        } else {
+            warnMissing("max-ghast-box-size");
+            needToUpgrade = true;
+        }
+
         if (config.contains("move-player-with-shulker")) {
             movePlayerWithShulker = config.getBoolean("move-player-with-shulker");
         } else {
@@ -250,6 +275,12 @@ public class Config {
                     "\n  portcullis: " + collisionMethod.getOrDefault(DoorType.PORTCULLIS, CollisionMethod.getDefaultValue()) +
                     "\n  sliding: " + collisionMethod.getOrDefault(DoorType.SLIDINGDOOR, CollisionMethod.getDefaultValue()) +
                     "\n\n" +
+                    mergeGhastBoxesComment +
+                    "merge-ghast-boxes: " + mergeGhastBoxes +
+                    "\n\n" +
+                    maxGhastBoxSizeComment +
+                    "max-ghast-box-size: " + maxGhastBoxSize +
+                    "\n\n" +
                     movePlayerWithShulkerComment +
                     "move-player-with-shulker: " + movePlayerWithShulker +
                     "\n\n" +
@@ -331,6 +362,14 @@ public class Config {
 
     public static boolean movePlayerWithBarrier() {
         return movePlayerWithBarrier;
+    }
+
+    public static boolean mergeGhastBoxes() {
+        return mergeGhastBoxes;
+    }
+
+    public static int maxGhastBoxSize() {
+        return maxGhastBoxSize;
     }
 
     public static boolean checkForUpdates() {

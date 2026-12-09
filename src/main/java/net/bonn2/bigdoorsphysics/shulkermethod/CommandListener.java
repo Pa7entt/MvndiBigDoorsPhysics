@@ -1,5 +1,6 @@
 package net.bonn2.bigdoorsphysics.shulkermethod;
 
+import net.bonn2.bigdoorsphysics.ghastmethod.ColliderGhast;
 import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
 import org.bukkit.Chunk;
 import org.bukkit.World;
@@ -8,6 +9,7 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.HappyGhast;
 import org.bukkit.entity.Shulker;
 import org.jetbrains.annotations.NotNull;
 
@@ -49,7 +51,9 @@ public class CommandListener implements CommandExecutor {
                         if (world.isChunkLoaded(chunkX, chunkZ)) {
                             for (Entity entity : world.getChunkAt(chunkX, chunkZ).getEntities()) {
                                 if ((entity instanceof Shulker && Objects.equals(entity.getCustomName(), "BigDoorsPhysicsS"))
-                                        || (entity instanceof ArmorStand && Objects.equals(entity.getCustomName(), "BigDoorsPhysicsAS"))) {
+                                        || (entity instanceof ArmorStand && Objects.equals(entity.getCustomName(), "BigDoorsPhysicsAS"))
+                                        || (entity instanceof HappyGhast && Objects.equals(entity.getCustomName(), ColliderGhast.CUSTOM_NAME))) {
+                                    ColliderGhast.untrackOwnedUUID(entity.getUniqueId());
                                     entity.remove();
                                     removedCount.incrementAndGet();
                                 }

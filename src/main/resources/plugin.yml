@@ -11,7 +11,13 @@ commands:
   killbigdoorsphysicsentities:
     description: Kill all entities created by the BigDoorsPhysics plugin
     usage: /<command>
+  testghastplatform:
+    description: Spawn a moving test HappyGhast platform under you to test walking and jumping
+    usage: /<command> [scale|stop] [speed] [ticks]
 permissions:
   bigdoorsphysics.admin.killentities:
     default: false
     description: Allow killing of all entities created by this plugin
+  bigdoorsphysics.admin.testghast:
+    default: false
+    description: Allow spawning a test HappyGhast moving platform
