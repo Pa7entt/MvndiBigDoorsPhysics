@@ -118,21 +118,18 @@ public class Config {
 
         boolean needToUpgrade = false;
 
-        if (config.contains("method")) {
-            String methodConfig = config.getString("method");
-            if (methodConfig == null) {
-                collisionMethod.put(DoorType.DOOR, CollisionMethod.safeValueOf(config.getString("method.door", CollisionMethod.getDefaultValue().name())));
-                collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.safeValueOf(config.getString("method.drawbridge", CollisionMethod.getDefaultValue().name())));
-                collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.safeValueOf(config.getString("method.portcullis", CollisionMethod.getDefaultValue().name())));
-                collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.safeValueOf(config.getString("method.sliding", CollisionMethod.getDefaultValue().name())));
-            } else {
-                CollisionMethod parsed = CollisionMethod.safeValueOf(methodConfig);
-                collisionMethod.put(DoorType.DOOR, parsed);
-                collisionMethod.put(DoorType.DRAWBRIDGE, parsed);
-                collisionMethod.put(DoorType.PORTCULLIS, parsed);
-                collisionMethod.put(DoorType.SLIDINGDOOR, parsed);
-                needToUpgrade = true;
-            }
+        if (config.isConfigurationSection("method")) {
+            collisionMethod.put(DoorType.DOOR, CollisionMethod.safeValueOf(config.getString("method.door", CollisionMethod.getDefaultValue().name())));
+            collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.safeValueOf(config.getString("method.drawbridge", CollisionMethod.getDefaultValue().name())));
+            collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.safeValueOf(config.getString("method.portcullis", CollisionMethod.getDefaultValue().name())));
+            collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.safeValueOf(config.getString("method.sliding", CollisionMethod.getDefaultValue().name())));
+        } else if (config.contains("method") && config.isString("method")) {
+            CollisionMethod parsed = CollisionMethod.safeValueOf(config.getString("method"));
+            collisionMethod.put(DoorType.DOOR, parsed);
+            collisionMethod.put(DoorType.DRAWBRIDGE, parsed);
+            collisionMethod.put(DoorType.PORTCULLIS, parsed);
+            collisionMethod.put(DoorType.SLIDINGDOOR, parsed);
+            needToUpgrade = true;
         } else {
             warnMissing("method");
             collisionMethod.put(DoorType.DOOR, CollisionMethod.getDefaultValue());

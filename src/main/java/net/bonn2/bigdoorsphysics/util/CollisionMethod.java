@@ -10,12 +10,13 @@ public enum CollisionMethod {
 
     public static CollisionMethod safeValueOf(String string) {
         if (string == null) {
-            return NONE;
+            return getDefaultValue();
         }
-        if (Arrays.stream(values()).anyMatch(value -> value.name().equals(string.toUpperCase(Locale.ROOT)))) {
-            return valueOf(string.toUpperCase(Locale.ROOT));
+        String normalized = string.trim().toUpperCase(Locale.ROOT);
+        if (Arrays.stream(values()).anyMatch(value -> value.name().equals(normalized))) {
+            return valueOf(normalized);
         }
-        return NONE;
+        return getDefaultValue();
     }
 
     public static CollisionMethod getDefaultValue() {
