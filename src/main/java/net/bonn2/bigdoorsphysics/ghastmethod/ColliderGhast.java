@@ -8,17 +8,21 @@ import org.bukkit.World;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.HappyGhast;
 import org.bukkit.entity.Player;
 import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.Team;
+import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static net.bonn2.bigdoorsphysics.BigDoorsPhysics.PLUGIN;
 
@@ -26,15 +30,20 @@ public class ColliderGhast {
 
     public static final String CUSTOM_NAME = "BigDoorsPhysicsG";
     public static final String COLLISION_TEAM_NAME = "bdp_ghast_nocollide";
+    private static final double TOP_Y_BIAS = 0.01;
+    private static final double MAX_LEAD_DELTA_SQ = 4.0;
     private static final Set<UUID> OWNED_UUIDS = ConcurrentHashMap.newKeySet();
 
     private final Location spawnLocation;
     private final double scale;
     private final Entity anchorBlock;
     private final Vector anchorOffset;
+    private final boolean logCloseError;
+    private final AtomicInteger tickCounter = new AtomicInteger(0);
 
     private volatile HappyGhast ghast;
     private volatile ScheduledTask tickTask;
+    private volatile Location prevAnchorLoc;
     private volatile Location lastTargetLoc;
     private volatile boolean stopped = false;
 
@@ -44,10 +53,21 @@ public class ColliderGhast {
             @NotNull Entity anchorBlock,
             @NotNull Vector anchorOffset
     ) {
+        this(spawnLocation, scale, anchorBlock, anchorOffset, false);
+    }
+
+    public ColliderGhast(
+            @NotNull Location spawnLocation,
+            double scale,
+            @NotNull Entity anchorBlock,
+            @NotNull Vector anchorOffset,
+            boolean logCloseError
+    ) {
         this.spawnLocation = spawnLocation.clone();
         this.scale = scale;
         this.anchorBlock = anchorBlock;
         this.anchorOffset = anchorOffset.clone();
+        this.logCloseError = logCloseError;
     }
 
     public @NotNull Location getSpawnLocation() {
@@ -87,11 +107,10 @@ public class ColliderGhast {
         entity.setRemoveWhenFarAway(false);
         entity.setPersistent(false);
 
+        // Always disable server-side soft pushing so ghasts never collide with each other or players
+        entity.setCollidable(false);
         if (Config.useGhastCollisionTeam()) {
-            entity.setCollidable(true);
             addEntityToCollisionTeam(entity);
-        } else {
-            entity.setCollidable(false);
         }
 
         AttributeInstance scaleAttr = entity.getAttribute(Attribute.SCALE);
@@ -146,7 +165,12 @@ public class ColliderGhast {
             return;
         }
 
-        HappyGhast spawned = world.spawn(spawnLocation, HappyGhast.class, entity -> configurePlatformGhast(entity, scale));
+        Location initialTarget = spawnLocation.clone().add(0.0, TOP_Y_BIAS, 0.0);
+        if (Bukkit.isOwnedByCurrentRegion(anchorBlock) && anchorBlock.isValid()) {
+            this.prevAnchorLoc = anchorBlock.getLocation().clone();
+        }
+
+        HappyGhast spawned = world.spawn(initialTarget, HappyGhast.class, entity -> configurePlatformGhast(entity, scale));
         if (stopped) {
             OWNED_UUIDS.remove(spawned.getUniqueId());
             removeEntityFromCollisionTeam(spawned);
@@ -154,7 +178,7 @@ public class ColliderGhast {
             return;
         }
         this.ghast = spawned;
-        this.lastTargetLoc = spawnLocation.clone();
+        this.lastTargetLoc = initialTarget.clone();
         this.tickTask = spawned.getScheduler().runAtFixedRate(
                 PLUGIN,
                 task -> tick(spawned, task),
@@ -175,20 +199,65 @@ public class ColliderGhast {
             if (!anchorBlock.isValid()) {
                 return;
             }
-            moveIfNeeded(currentGhast, anchorBlock.getLocation().add(anchorOffset));
+            updateFromAnchorLocation(currentGhast, anchorBlock.getLocation());
         } else {
             anchorBlock.getScheduler().run(PLUGIN, anchorTask -> {
                 if (stopped || !anchorBlock.isValid()) {
                     return;
                 }
-                Location nextLoc = anchorBlock.getLocation().add(anchorOffset);
+                Location anchorLoc = anchorBlock.getLocation();
                 currentGhast.getScheduler().run(PLUGIN, ghastTask -> {
                     if (!stopped && currentGhast.isValid()) {
-                        moveIfNeeded(currentGhast, nextLoc);
+                        updateFromAnchorLocation(currentGhast, anchorLoc);
                     }
                 }, null);
             }, null);
         }
+    }
+
+    private void updateFromAnchorLocation(@NotNull HappyGhast currentGhast, @NotNull Location anchorLoc) {
+        Vector delta = new Vector(0.0, 0.0, 0.0);
+        Location prevAnchor = this.prevAnchorLoc;
+        if (prevAnchor != null && prevAnchor.getWorld() == anchorLoc.getWorld()) {
+            delta.setX(anchorLoc.getX() - prevAnchor.getX());
+            delta.setY(anchorLoc.getY() - prevAnchor.getY());
+            delta.setZ(anchorLoc.getZ() - prevAnchor.getZ());
+            if (delta.lengthSquared() > MAX_LEAD_DELTA_SQ) {
+                delta.zero();
+            }
+        }
+        this.prevAnchorLoc = anchorLoc.clone();
+
+        Location idealBlockLoc = anchorLoc.clone().add(anchorOffset);
+        if (logCloseError) {
+            int tick = tickCounter.incrementAndGet();
+            Location currentGhastLoc = currentGhast.getLocation();
+            double dx = currentGhastLoc.getX() - idealBlockLoc.getX();
+            double dy = (currentGhastLoc.getY() - TOP_Y_BIAS) - idealBlockLoc.getY();
+            double dz = currentGhastLoc.getZ() - idealBlockLoc.getZ();
+            double err = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            PLUGIN.getLogger().info(String.format(
+                    "[Drawbridge CLOSE t=%d] err=%.4f (dx=%.4f dy=%.4f dz=%.4f) ghast=(%.3f,%.3f,%.3f) block=(%.3f,%.3f,%.3f) delta=(%.4f,%.4f,%.4f)",
+                    tick,
+                    err,
+                    dx,
+                    dy,
+                    dz,
+                    currentGhastLoc.getX(),
+                    currentGhastLoc.getY(),
+                    currentGhastLoc.getZ(),
+                    idealBlockLoc.getX(),
+                    idealBlockLoc.getY(),
+                    idealBlockLoc.getZ(),
+                    delta.getX(),
+                    delta.getY(),
+                    delta.getZ()
+            ));
+        }
+
+        // Lead the block's movement by one per-tick delta and raise the top surface by TOP_Y_BIAS (+0.01)
+        Location nextTarget = idealBlockLoc.add(delta).add(0.0, TOP_Y_BIAS, 0.0);
+        moveIfNeeded(currentGhast, nextTarget);
     }
 
     private void moveIfNeeded(@NotNull HappyGhast currentGhast, @NotNull Location nextLoc) {
@@ -200,6 +269,87 @@ public class ColliderGhast {
         }
         this.lastTargetLoc = nextLoc.clone();
         currentGhast.teleportAsync(nextLoc);
+    }
+
+    /**
+     * Delays removal until BigDoors finishes placing solid blocks, then pushes any overlapping
+     * entities safely out of the placed blocks on each entity's own Folia scheduler.
+     */
+    public void finishAndRemoveAfterDelay(@NotNull Set<UUID> adjustedEntities) {
+        stopped = true;
+        ScheduledTask task = this.tickTask;
+        if (task != null) {
+            task.cancel();
+        }
+        HappyGhast current = this.ghast;
+        if (current == null) {
+            return;
+        }
+
+        current.getScheduler().runDelayed(PLUGIN, delayedTask -> {
+            if (!current.isValid()) {
+                cleanupAfterRetired();
+                return;
+            }
+
+            if (Config.correctEndingClipping()) {
+                Location ghastLoc = current.getLocation();
+                World world = ghastLoc.getWorld();
+                if (world != null) {
+                    BoundingBox ghastBox = current.getBoundingBox();
+                    BoundingBox probeBox = ghastBox.clone().shift(new Vector(0.0, 0.1, 0.0));
+                    double centerY = ghastBox.getCenterY();
+
+                    double topY = ghastBox.getMaxY();
+                    int bx = ghastLoc.getBlockX();
+                    int bz = ghastLoc.getBlockZ();
+                    int startY = (int) Math.floor(ghastBox.getMaxY() - 0.05);
+                    for (int checkY = startY; checkY <= startY + 2; checkY++) {
+                        if (world.getBlockAt(bx, checkY, bz).getType().isSolid()) {
+                            topY = Math.max(topY, checkY + 1.0);
+                        }
+                    }
+
+                    final double resolvedTopY = topY;
+                    for (Entity entity : world.getNearbyEntities(ghastLoc, 2.0, 2.0, 2.0)) {
+                        if (entity instanceof FallingBlock
+                                || entity instanceof HappyGhast
+                                || Objects.equals(entity.getCustomName(), CUSTOM_NAME)
+                                || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsS")
+                                || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsAS")) {
+                            continue;
+                        }
+                        if (entity.getBoundingBox().overlaps(probeBox) && adjustedEntities.add(entity.getUniqueId())) {
+                            double extra = (entity instanceof Player) ? Config.playerSunkenIntoShulkerYExtra() : 0.05;
+                            entity.getScheduler().run(PLUGIN, entityTask -> {
+                                if (!entity.isValid()) {
+                                    return;
+                                }
+                                Location entityLoc = entity.getLocation();
+                                double entityY = entityLoc.getY();
+                                double safeTopY = resolvedTopY;
+                                int ebX = entityLoc.getBlockX();
+                                int ebY = entityLoc.getBlockY();
+                                int ebZ = entityLoc.getBlockZ();
+                                for (int checkY = ebY; checkY <= ebY + 2; checkY++) {
+                                    if (world.getBlockAt(ebX, checkY, ebZ).getType().isSolid()) {
+                                        safeTopY = Math.max(safeTopY, checkY + 1.0);
+                                    }
+                                }
+                                if (entityY > centerY - 0.15 && entityY < safeTopY - 0.02) {
+                                    double deltaY = (safeTopY - entityY) + extra;
+                                    entity.teleportAsync(entityLoc.add(0.0, deltaY, 0.0));
+                                }
+                            }, null);
+                        }
+                    }
+                }
+            }
+
+            OWNED_UUIDS.remove(current.getUniqueId());
+            removeEntityFromCollisionTeam(current);
+            current.remove();
+        }, this::cleanupAfterRetired, 2L);
     }
 
     private void cleanupAfterRetired() {

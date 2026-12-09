@@ -6,6 +6,7 @@ import net.bonn2.bigdoorsphysics.util.Config;
 import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
 import nl.pim16aap2.bigDoors.BigDoors;
 import nl.pim16aap2.bigDoors.Door;
+import nl.pim16aap2.bigDoors.events.DoorEventToggle;
 import nl.pim16aap2.bigDoors.events.DoorEventToggleEnd;
 import nl.pim16aap2.bigDoors.events.DoorEventToggleStart;
 import nl.pim16aap2.bigDoors.moveBlocks.BlockMover;
@@ -24,10 +25,14 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.vehicle.VehicleEnterEvent;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -39,7 +44,7 @@ public class GhastListener implements Listener {
 
     private final Map<Long, List<ColliderGhast>> COLLIDERS = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledTask> INIT_TASKS = new ConcurrentHashMap<>();
-    private final java.util.Set<Long> ACTIVE_DOORS = ConcurrentHashMap.newKeySet();
+    private final Set<Long> ACTIVE_DOORS = ConcurrentHashMap.newKeySet();
 
     public GhastListener() {
         if (Config.useGhastCollisionTeam()) {
@@ -71,6 +76,9 @@ public class GhastListener implements Listener {
             return;
         }
 
+        boolean isDrawbridgeClose = (door.getType() == DoorType.DRAWBRIDGE
+                && startEvent.getToggleType() == DoorEventToggle.ToggleType.CLOSE);
+
         ACTIVE_DOORS.add(doorUid);
         ScheduledTask existingInit = INIT_TASKS.remove(doorUid);
         if (existingInit != null) {
@@ -81,7 +89,7 @@ public class GhastListener implements Listener {
         ScheduledTask initTask = SchedulerUtil.runRegionAtFixedRate(
                 PLUGIN,
                 door.getMinimum(),
-                task -> tryInitializeDoorColliders(doorUid, mover, task, attempts),
+                task -> tryInitializeDoorColliders(doorUid, mover, isDrawbridgeClose, task, attempts),
                 1L,
                 1L
         );
@@ -111,8 +119,9 @@ public class GhastListener implements Listener {
             synchronized (colliders) {
                 snapshot = new ArrayList<>(colliders);
             }
+            Set<UUID> adjustedEntities = ConcurrentHashMap.newKeySet();
             for (ColliderGhast collider : snapshot) {
-                collider.remove();
+                collider.finishAndRemoveAfterDelay(adjustedEntities);
             }
         }
     }
@@ -120,6 +129,7 @@ public class GhastListener implements Listener {
     private void tryInitializeDoorColliders(
             long doorUid,
             @NotNull BlockMover mover,
+            boolean isDrawbridgeClose,
             @NotNull ScheduledTask initTask,
             @NotNull AtomicInteger attempts
     ) {
@@ -149,10 +159,10 @@ public class GhastListener implements Listener {
         initTask.cancel();
         INIT_TASKS.remove(doorUid, initTask);
 
-        DoorType doorType = mover.getDoor().getType();
+        Door door = mover.getDoor();
+        DoorType doorType = door.getType();
         boolean isRotatingDoor = (doorType == DoorType.DRAWBRIDGE || doorType == DoorType.DOOR);
 
-        // If any block lies outside the current region, fall back safely to per-region 1x1x1 colliders
         boolean allInCurrentRegion = true;
         for (Entity fBlock : readyFBlocks) {
             if (!Bukkit.isOwnedByCurrentRegion(fBlock)) {
@@ -170,20 +180,22 @@ public class GhastListener implements Listener {
             return;
         }
 
-        // Rotating doors (approximated by small 1x1x1 boxes following each door block)
-        // or cross-region multi-region doors
+        Entity tipBlock = isDrawbridgeClose ? selectFurthestBlock(readyFBlocks, door.getEngine()) : null;
+
         List<ColliderGhast> unitColliders = new ArrayList<>(readyFBlocks.size());
-        List<ColliderGhast> syncedList = java.util.Collections.synchronizedList(unitColliders);
+        List<ColliderGhast> syncedList = Collections.synchronizedList(unitColliders);
         COLLIDERS.put(doorUid, syncedList);
 
         for (Entity fBlock : readyFBlocks) {
+            boolean logThisBlock = (tipBlock != null && fBlock == tipBlock);
             if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
                 Location blockBottomCenter = toBlockBottomCenter(fBlock.getLocation());
                 ColliderGhast collider = new ColliderGhast(
                         blockBottomCenter,
                         SINGLE_BLOCK_GHAST_SCALE,
                         fBlock,
-                        new Vector(0, 0, 0)
+                        new Vector(0, 0, 0),
+                        logThisBlock
                 );
                 syncedList.add(collider);
                 SchedulerUtil.runOnRegion(PLUGIN, collider.getSpawnLocation(), collider::spawnAndStart);
@@ -197,13 +209,40 @@ public class GhastListener implements Listener {
                             blockBottomCenter,
                             SINGLE_BLOCK_GHAST_SCALE,
                             fBlock,
-                            new Vector(0, 0, 0)
+                            new Vector(0, 0, 0),
+                            logThisBlock
                     );
                     syncedList.add(collider);
                     collider.spawnAndStart();
                 }, null);
             }
         }
+    }
+
+    private static @Nullable Entity selectFurthestBlock(@NotNull List<Entity> fBlocks, @Nullable Location engine) {
+        if (fBlocks.isEmpty()) {
+            return null;
+        }
+        if (engine == null) {
+            return fBlocks.get(fBlocks.size() - 1);
+        }
+        Entity furthest = fBlocks.get(0);
+        double bestDistSq = -1.0;
+        for (Entity fBlock : fBlocks) {
+            if (!Bukkit.isOwnedByCurrentRegion(fBlock)) {
+                continue;
+            }
+            Location loc = fBlock.getLocation();
+            if (loc.getWorld() != engine.getWorld()) {
+                continue;
+            }
+            double distSq = loc.distanceSquared(engine);
+            if (distSq > bestDistSq) {
+                bestDistSq = distSq;
+                furthest = fBlock;
+            }
+        }
+        return furthest;
     }
 
     private static @NotNull Location toBlockBottomCenter(@NotNull Location loc) {
