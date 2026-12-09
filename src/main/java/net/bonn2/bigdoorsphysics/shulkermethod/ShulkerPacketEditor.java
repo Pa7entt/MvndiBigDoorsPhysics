@@ -17,6 +17,7 @@ import net.bonn2.bigdoorsphysics.BigDoorsPhysics;
 import net.bonn2.bigdoorsphysics.util.CollisionMethod;
 import net.bonn2.bigdoorsphysics.util.Config;
 import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
+import nl.pim16aap2.bigDoors.util.DoorType;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -40,7 +41,7 @@ public class ShulkerPacketEditor implements Listener {
 
     private static final double HIDE_Y_OFFSET = 10000.0;
 
-    private record TrackedEntity(String worldName, double x, double y, double z, int worldMaxHeight) {
+    private record TrackedEntity(String worldName, double x, double y, double z, int worldMaxHeight, DoorType doorType) {
     }
 
     private record PlayerPos(String worldName, double x, double y, double z) {
@@ -50,7 +51,7 @@ public class ShulkerPacketEditor implements Listener {
     private static final Map<UUID, PlayerPos> PLAYER_POSITIONS = new ConcurrentHashMap<>();
     private static PacketListenerCommon registeredListener;
 
-    public static void trackArmorStand(int entityId, @NotNull Location location) {
+    public static void trackArmorStand(int entityId, @NotNull Location location, @NotNull DoorType doorType) {
         if (location.getWorld() == null) {
             return;
         }
@@ -61,7 +62,8 @@ public class ShulkerPacketEditor implements Listener {
                         location.getX(),
                         location.getY(),
                         location.getZ(),
-                        location.getWorld().getMaxHeight()
+                        location.getWorld().getMaxHeight(),
+                        doorType
                 )
         );
     }
@@ -178,7 +180,9 @@ public class ShulkerPacketEditor implements Listener {
     }
 
     private static boolean shouldCull(@NotNull PlayerPos playerPos, @NotNull TrackedEntity info) {
-        int cullDistance = Config.shulkerCullDistance();
+        int cullDistance = info.doorType() == DoorType.DRAWBRIDGE
+                ? Config.drawbridgeShulkerCullDistance()
+                : Config.shulkerCullDistance();
         if (cullDistance < 0) {
             return true;
         }

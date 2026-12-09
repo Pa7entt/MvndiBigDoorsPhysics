@@ -24,6 +24,7 @@ public class Config {
     static volatile boolean correctEndingClipping = true;
     static volatile boolean cullDistantShulkers = true;
     static volatile int shulkerCullDistance = 4;
+    static volatile int drawbridgeShulkerCullDistance = 24;
     static volatile boolean spawnShulkersOnDoor = PLUGIN.getServer().getPluginManager().isPluginEnabled("packetevents");
     static volatile double playerSunkenIntoShulkerYExtra = 0.05;
     static volatile boolean hideBarriers = true;
@@ -62,6 +63,10 @@ public class Config {
             "# How many blocks away a shulker needs to be to be culled\n" +
             "# Set to a number less than 0 to always cull shulkers\n" +
             "# NOTE: If a player interacts with a culled shulker it will behave similarly to a ghost block\n";
+
+    static final String drawbridgeShulkerCullDistanceComment =
+            "# How many blocks away a drawbridge shulker needs to be to be culled\n" +
+            "# Kept larger than shulker-cull-distance so drawbridges remain solid while running and jumping across them\n";
 
     static final String spawnShulkersOnDoorComment =
             "# If shulkers should be spawned on the door, or far away\n" +
@@ -174,6 +179,13 @@ public class Config {
             needToUpgrade = true;
         }
 
+        if (config.contains("drawbridge-shulker-cull-distance")) {
+            drawbridgeShulkerCullDistance = config.getInt("drawbridge-shulker-cull-distance");
+        } else {
+            warnMissing("drawbridge-shulker-cull-distance");
+            needToUpgrade = true;
+        }
+
         if (config.contains("spawn-shulkers-on-door")) {
             spawnShulkersOnDoor = config.getBoolean("spawn-shulkers-on-door");
         } else {
@@ -253,6 +265,9 @@ public class Config {
                     shulkerCullDistanceComment +
                     "shulker-cull-distance: " + shulkerCullDistance +
                     "\n\n" +
+                    drawbridgeShulkerCullDistanceComment +
+                    "drawbridge-shulker-cull-distance: " + drawbridgeShulkerCullDistance +
+                    "\n\n" +
                     spawnShulkersOnDoorComment +
                     "spawn-shulkers-on-door: " + spawnShulkersOnDoor +
                     "\n\n" +
@@ -296,6 +311,10 @@ public class Config {
 
     public static int shulkerCullDistance() {
         return shulkerCullDistance;
+    }
+
+    public static int drawbridgeShulkerCullDistance() {
+        return drawbridgeShulkerCullDistance;
     }
 
     public static boolean spawnShulkersOnDoor() {
