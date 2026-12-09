@@ -31,12 +31,16 @@ public class ColliderShulker {
     private final DoorType doorType;
     private volatile Shulker shulker;
     private volatile ArmorStand armorStand;
-    private volatile Vector latestVelocity = new Vector(0, 0, 0);
+    private volatile Location prevBlockLocation;
+    private volatile Location currBlockLocation;
+    private volatile Vector lastDelta = new Vector(0, 0, 0);
     private static final Set<UUID> ownedUUIDs = ConcurrentHashMap.newKeySet();
 
     public ColliderShulker(@NotNull Location spawnLocation, @NotNull DoorType doorType) {
         this.spawnLocation = spawnLocation.clone();
         this.doorType = doorType;
+        this.prevBlockLocation = spawnLocation.clone();
+        this.currBlockLocation = spawnLocation.clone();
     }
 
     public Location getSpawnLocation() {
@@ -51,8 +55,16 @@ public class ColliderShulker {
         return shulker;
     }
 
-    public @NotNull Vector getLatestVelocity() {
-        return latestVelocity;
+    public @NotNull Location getPrevBlockLocation() {
+        return prevBlockLocation;
+    }
+
+    public @NotNull Location getCurrBlockLocation() {
+        return currBlockLocation;
+    }
+
+    public @NotNull Vector getLastDelta() {
+        return lastDelta;
     }
 
     public List<UUID> getUUIDs() {
@@ -118,17 +130,25 @@ public class ColliderShulker {
         });
     }
 
-    public CompletableFuture<Boolean> moveCollider(@NotNull Location location, @NotNull Vector velocity) {
+    public CompletableFuture<Boolean> moveCollider(@NotNull Location nextBlockLocation) {
         ArmorStand currentStand = this.armorStand;
         Shulker currentShulker = this.shulker;
         if (currentStand == null || currentShulker == null) {
             return CompletableFuture.completedFuture(false);
         }
 
-        this.latestVelocity = velocity.clone();
+        Location previous = this.currBlockLocation != null ? this.currBlockLocation : nextBlockLocation;
+        this.prevBlockLocation = previous;
+        this.currBlockLocation = nextBlockLocation.clone();
+        this.lastDelta = new Vector(
+                nextBlockLocation.getX() - previous.getX(),
+                nextBlockLocation.getY() - previous.getY(),
+                nextBlockLocation.getZ() - previous.getZ()
+        );
+
         double offset = BigDoorsPhysics.VERSION_UTIL.getShulkerOffset();
-        Location newLocation = location.clone().subtract(0, offset, 0);
-        ShulkerPacketEditor.trackArmorStand(currentStand.getEntityId(), newLocation, doorType);
+        Location newStandLocation = nextBlockLocation.clone().subtract(0, offset, 0);
+        ShulkerPacketEditor.trackArmorStand(currentStand.getEntityId(), newStandLocation, doorType);
 
         CompletableFuture<Boolean> future = new CompletableFuture<>();
         SchedulerUtil.runOnEntity(PLUGIN, currentStand, () -> {
@@ -136,7 +156,7 @@ public class ColliderShulker {
                 future.complete(false);
                 return;
             }
-            BigDoorsPhysics.VERSION_UTIL.teleportWithPassenger(currentStand, currentShulker, newLocation)
+            BigDoorsPhysics.VERSION_UTIL.teleportWithPassenger(currentStand, currentShulker, newStandLocation)
                     .whenComplete((result, err) -> future.complete(err == null && Boolean.TRUE.equals(result)));
         }, () -> future.complete(false));
         return future;
@@ -172,15 +192,15 @@ public class ColliderShulker {
                             if (!isPlayer && !Config.moveEntityWithShulker()) {
                                 continue;
                             }
-                            double entityY = entity.getLocation().getY();
-                            if (entity.getBoundingBox().overlaps(shiftedBox)
-                                    && entityY > centerY - 0.1
-                                    && entityY < topY - 0.02
-                                    && adjustedEntities.add(entity.getUniqueId())) {
+                            if (entity.getBoundingBox().overlaps(shiftedBox) && adjustedEntities.add(entity.getUniqueId())) {
                                 double extra = isPlayer ? Config.playerSunkenIntoShulkerYExtra() : 0.05;
-                                double deltaY = (topY - entityY) + extra;
                                 SchedulerUtil.runOnEntity(PLUGIN, entity, () -> {
-                                    if (entity.isValid()) {
+                                    if (!entity.isValid()) {
+                                        return;
+                                    }
+                                    double entityY = entity.getLocation().getY();
+                                    if (entityY > centerY - 0.1 && entityY < topY - 0.02) {
+                                        double deltaY = (topY - entityY) + extra;
                                         entity.teleportAsync(entity.getLocation().add(0, deltaY, 0));
                                     }
                                 });

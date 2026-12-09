@@ -1,5 +1,6 @@
 package net.bonn2.bigdoorsphysics.barriermethod;
 
+import io.papermc.paper.entity.TeleportFlag;
 import net.bonn2.bigdoorsphysics.util.Config;
 import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
 import org.bukkit.Bukkit;
@@ -9,6 +10,7 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.util.BoundingBox;
 import org.jetbrains.annotations.NotNull;
 
@@ -78,11 +80,17 @@ public class ColliderBlock {
 
         for (Player player : world.getNearbyPlayers(location, 2.0, 2.0, 2.0)) {
             if (blockBox.overlaps(player.getBoundingBox())) {
-                SchedulerUtil.runOnEntity(PLUGIN, player, () -> {
+                player.getScheduler().run(PLUGIN, task -> {
                     if (player.isOnline()) {
-                        player.teleportAsync(player.getLocation().add(direction));
+                        player.teleportAsync(
+                                player.getLocation().add(direction),
+                                PlayerTeleportEvent.TeleportCause.PLUGIN,
+                                TeleportFlag.Relative.VELOCITY_X,
+                                TeleportFlag.Relative.VELOCITY_Y,
+                                TeleportFlag.Relative.VELOCITY_Z
+                        );
                     }
-                });
+                }, null);
             }
         }
     }

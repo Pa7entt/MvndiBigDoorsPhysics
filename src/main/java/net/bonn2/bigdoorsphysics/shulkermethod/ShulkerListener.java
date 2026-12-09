@@ -1,14 +1,17 @@
 package net.bonn2.bigdoorsphysics.shulkermethod;
 
+import io.papermc.paper.entity.TeleportFlag;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.bonn2.bigdoorsphysics.util.CollisionMethod;
 import net.bonn2.bigdoorsphysics.util.Config;
 import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
 import nl.pim16aap2.bigDoors.BigDoors;
+import nl.pim16aap2.bigDoors.Door;
 import nl.pim16aap2.bigDoors.events.DoorEventToggleEnd;
 import nl.pim16aap2.bigDoors.events.DoorEventToggleStart;
 import nl.pim16aap2.bigDoors.moveBlocks.BlockMover;
 import nl.pim16aap2.bigDoors.reflection.BukkitReflectionUtil;
+import nl.pim16aap2.bigDoors.util.DoorDirection;
 import nl.pim16aap2.bigDoors.util.DoorType;
 import nl.pim16aap2.bigDoors.util.MyBlockData;
 import org.bukkit.Bukkit;
@@ -21,11 +24,14 @@ import org.bukkit.entity.Shulker;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,24 +48,60 @@ public class ShulkerListener implements Listener {
 
     private final Map<Long, BlockMover> BLOCK_MOVERS = new ConcurrentHashMap<>();
     private final Map<Long, List<ColliderShulker>> COLLIDERS = new ConcurrentHashMap<>();
+    private final Map<Long, Map<UUID, ColliderShulker>> COLLIDERS_BY_BLOCK = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledTask> DOOR_TASKS = new ConcurrentHashMap<>();
     private final Map<Long, AtomicLong> DOOR_TICKS = new ConcurrentHashMap<>();
     private final Map<Long, Map<UUID, Long>> ENTITY_HANDLED_TICK = new ConcurrentHashMap<>();
     private final Set<UUID> ENTITY_UUIDS = ConcurrentHashMap.newKeySet();
 
-    private static final class ContactSummary {
+    private enum RotationPlane {
+        YZ, // Drawbridge with NORTH/SOUTH engine side
+        XY, // Drawbridge with EAST/WEST engine side
+        XZ  // Cylindrical swinging door rotating around Y axis
+    }
+
+    private record RotationStep(
+            RotationPlane plane,
+            double pivotX,
+            double pivotY,
+            double pivotZ,
+            double deltaAngle
+    ) {
+        Vector computeDeltaAt(@NotNull Location point) {
+            double cos = Math.cos(deltaAngle);
+            double sin = Math.sin(deltaAngle);
+            return switch (plane) {
+                case YZ -> {
+                    double dy = point.getY() - pivotY;
+                    double dz = point.getZ() - pivotZ;
+                    double newY = pivotY + (dy * cos - dz * sin);
+                    double newZ = pivotZ + (dz * cos + dy * sin);
+                    yield new Vector(0.0, newY - point.getY(), newZ - point.getZ());
+                }
+                case XY -> {
+                    double dx = point.getX() - pivotX;
+                    double dy = point.getY() - pivotY;
+                    double newY = pivotY + (dy * cos - dx * sin);
+                    double newX = pivotX + (dx * cos + dy * sin);
+                    yield new Vector(newX - point.getX(), newY - point.getY(), 0.0);
+                }
+                case XZ -> {
+                    double dx = point.getX() - pivotX;
+                    double dz = point.getZ() - pivotZ;
+                    double newZ = pivotZ + (dz * cos - dx * sin);
+                    double newX = pivotX + (dx * cos + dz * sin);
+                    yield new Vector(newX - point.getX(), 0.0, newZ - point.getZ());
+                }
+            };
+        }
+    }
+
+    private static final class ContactCandidate {
         final Entity entity;
-        boolean hasTopSupport = false;
         double maxTopSurfaceY = -Double.MAX_VALUE;
-        Vector topSupportVelocity = new Vector(0, 0, 0);
+        Vector fallbackDelta = new Vector(0, 0, 0);
 
-        boolean hasCoreEmbed = false;
-        double maxEmbedTopY = -Double.MAX_VALUE;
-        Vector embedVelocity = new Vector(0, 0, 0);
-
-        double highestOverlapMaxY = -Double.MAX_VALUE;
-
-        ContactSummary(Entity entity) {
+        ContactCandidate(Entity entity) {
             this.entity = entity;
         }
     }
@@ -114,11 +156,16 @@ public class ShulkerListener implements Listener {
         BLOCK_MOVERS.remove(doorUid);
         DOOR_TICKS.remove(doorUid);
         ENTITY_HANDLED_TICK.remove(doorUid);
+        COLLIDERS_BY_BLOCK.remove(doorUid);
 
         List<ColliderShulker> blocks = COLLIDERS.remove(doorUid);
         if (blocks != null) {
             Set<UUID> adjustedEntities = ConcurrentHashMap.newKeySet();
-            for (ColliderShulker block : blocks) {
+            List<ColliderShulker> snapshot;
+            synchronized (blocks) {
+                snapshot = new ArrayList<>(blocks);
+            }
+            for (ColliderShulker block : snapshot) {
                 ENTITY_UUIDS.removeAll(block.getUUIDs());
                 block.finishAndRemove(adjustedEntities);
             }
@@ -131,7 +178,8 @@ public class ShulkerListener implements Listener {
             task.cancel();
             return;
         }
-        DoorType doorType = mover.getDoor().getType();
+        Door door = mover.getDoor();
+        DoorType doorType = door.getType();
         if (!Config.getCollisionMethod().getOrDefault(doorType, CollisionMethod.NONE).equals(CollisionMethod.SHULKER)) {
             return;
         }
@@ -142,18 +190,32 @@ public class ShulkerListener implements Listener {
         }
 
         List<ColliderShulker> existingShulkers = COLLIDERS.get(id);
-        if (existingShulkers != null) {
-            int count = Math.min(existingShulkers.size(), doorBlocks.size());
-            List<CompletableFuture<Boolean>> moveFutures = new ArrayList<>(count);
-            for (int i = 0; i < count; i++) {
-                MyBlockData doorBlock = doorBlocks.get(i);
-                if (doorBlock.getFBlock() == null) {
+        Map<UUID, ColliderShulker> byBlock = COLLIDERS_BY_BLOCK.get(id);
+        if (existingShulkers != null && byBlock != null) {
+            List<CompletableFuture<Boolean>> moveFutures = new ArrayList<>(doorBlocks.size());
+            for (MyBlockData doorBlock : doorBlocks) {
+                Entity fBlock = doorBlock.getFBlock();
+                if (fBlock == null) {
                     continue;
                 }
-                moveFutures.add(existingShulkers.get(i).moveCollider(
-                        doorBlock.getFBlock().getLocation(),
-                        doorBlock.getFBlock().getVelocity()
-                ));
+                ColliderShulker collider = byBlock.get(fBlock.getUniqueId());
+                if (collider == null) {
+                    continue;
+                }
+                if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
+                    moveFutures.add(collider.moveCollider(fBlock.getLocation()));
+                } else {
+                    CompletableFuture<Boolean> moveFuture = new CompletableFuture<>();
+                    fBlock.getScheduler().run(PLUGIN, fTask -> {
+                        if (!fBlock.isValid()) {
+                            moveFuture.complete(false);
+                            return;
+                        }
+                        collider.moveCollider(fBlock.getLocation())
+                                .whenComplete((res, err) -> moveFuture.complete(err == null && Boolean.TRUE.equals(res)));
+                    }, () -> moveFuture.complete(false));
+                    moveFutures.add(moveFuture);
+                }
             }
 
             if (!Config.movePlayerWithShulker() && !Config.moveEntityWithShulker()) {
@@ -162,29 +224,142 @@ public class ShulkerListener implements Listener {
 
             AtomicLong tickCounter = DOOR_TICKS.get(id);
             long tickId = tickCounter != null ? tickCounter.incrementAndGet() : 0L;
+
             CompletableFuture.allOf(moveFutures.toArray(new CompletableFuture[0]))
-                    .thenRun(() -> resolveDoorContacts(id, existingShulkers, tickId));
+                    .thenRun(() -> {
+                        List<ColliderShulker> snapshot;
+                        synchronized (existingShulkers) {
+                            snapshot = new ArrayList<>(existingShulkers);
+                        }
+                        RotationStep rotationStep = computeRotationStep(door, snapshot);
+                        carryStandingEntities(id, snapshot, rotationStep, tickId);
+                    });
         } else {
-            List<ColliderShulker> shulkers = new ArrayList<>(doorBlocks.size());
+            List<ColliderShulker> shulkers = Collections.synchronizedList(new ArrayList<>(doorBlocks.size()));
+            Map<UUID, ColliderShulker> blockMap = new ConcurrentHashMap<>();
+            COLLIDERS.put(id, shulkers);
+            COLLIDERS_BY_BLOCK.put(id, blockMap);
+
             for (MyBlockData doorBlock : doorBlocks) {
-                if (doorBlock.getFBlock() == null) {
+                Entity fBlock = doorBlock.getFBlock();
+                if (fBlock == null) {
                     continue;
                 }
-                ColliderShulker collider = new ColliderShulker(doorBlock.getFBlock().getLocation(), doorType);
-                shulkers.add(collider);
-            }
-            COLLIDERS.put(id, shulkers);
-            for (ColliderShulker collider : shulkers) {
-                SchedulerUtil.runOnRegion(PLUGIN, collider.getSpawnLocation(), () -> {
-                    collider.place();
-                    ENTITY_UUIDS.addAll(collider.getUUIDs());
-                });
+                UUID blockId = fBlock.getUniqueId();
+                if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
+                    ColliderShulker collider = new ColliderShulker(fBlock.getLocation(), doorType);
+                    blockMap.put(blockId, collider);
+                    shulkers.add(collider);
+                    SchedulerUtil.runOnRegion(PLUGIN, collider.getSpawnLocation(), () -> {
+                        collider.place();
+                        ENTITY_UUIDS.addAll(collider.getUUIDs());
+                    });
+                } else {
+                    fBlock.getScheduler().run(PLUGIN, fTask -> {
+                        if (!fBlock.isValid()) {
+                            return;
+                        }
+                        ColliderShulker collider = new ColliderShulker(fBlock.getLocation(), doorType);
+                        blockMap.put(blockId, collider);
+                        shulkers.add(collider);
+                        collider.place();
+                        ENTITY_UUIDS.addAll(collider.getUUIDs());
+                    }, null);
+                }
             }
         }
     }
 
-    private void resolveDoorContacts(long doorId, @NotNull List<ColliderShulker> colliders, long tickId) {
-        Map<UUID, ContactSummary> localContacts = new HashMap<>();
+    /**
+     * Computes the exact angular step of a rotating door (Drawbridge or Cylindrical Door)
+     * from the widest-radius moving block so we can rotate the exact point under the player's feet.
+     */
+    private @Nullable RotationStep computeRotationStep(@NotNull Door door, @NotNull List<ColliderShulker> colliders) {
+        DoorType type = door.getType();
+        if (type != DoorType.DRAWBRIDGE && type != DoorType.DOOR) {
+            return null;
+        }
+        Location engine = door.getEngine();
+        if (engine == null) {
+            return null;
+        }
+
+        double pivotX = engine.getBlockX() + 0.5;
+        double pivotY = engine.getBlockY();
+        double pivotZ = engine.getBlockZ() + 0.5;
+
+        RotationPlane plane;
+        if (type == DoorType.DOOR) {
+            plane = RotationPlane.XZ;
+        } else {
+            DoorDirection engSide = door.getEngSide();
+            if (engSide == null) {
+                engSide = door.getLookingDir();
+            }
+            boolean ns = (engSide == DoorDirection.NORTH || engSide == DoorDirection.SOUTH);
+            plane = ns ? RotationPlane.YZ : RotationPlane.XY;
+        }
+
+        double bestRadiusSq = 0.25;
+        double bestDeltaAngle = 0.0;
+        boolean found = false;
+
+        for (ColliderShulker collider : colliders) {
+            Location prev = collider.getPrevBlockLocation();
+            Location curr = collider.getCurrBlockLocation();
+            double radiusSq = switch (plane) {
+                case YZ -> square(curr.getY() - pivotY) + square(curr.getZ() - pivotZ);
+                case XY -> square(curr.getX() - pivotX) + square(curr.getY() - pivotY);
+                case XZ -> square(curr.getX() - pivotX) + square(curr.getZ() - pivotZ);
+            };
+            if (radiusSq <= bestRadiusSq) {
+                continue;
+            }
+            double prevAngle = angleInPlane(plane, prev, pivotX, pivotY, pivotZ);
+            double currAngle = angleInPlane(plane, curr, pivotX, pivotY, pivotZ);
+            double dTheta = normalizeAngle(currAngle - prevAngle);
+            bestRadiusSq = radiusSq;
+            bestDeltaAngle = dTheta;
+            found = true;
+        }
+
+        if (!found || Math.abs(bestDeltaAngle) < 1e-7) {
+            return null;
+        }
+        return new RotationStep(plane, pivotX, pivotY, pivotZ, bestDeltaAngle);
+    }
+
+    private static double angleInPlane(
+            @NotNull RotationPlane plane,
+            @NotNull Location loc,
+            double pivotX,
+            double pivotY,
+            double pivotZ
+    ) {
+        return switch (plane) {
+            case YZ -> Math.atan2(loc.getZ() - pivotZ, loc.getY() - pivotY);
+            case XY -> Math.atan2(loc.getX() - pivotX, loc.getY() - pivotY);
+            case XZ -> Math.atan2(loc.getX() - pivotX, loc.getZ() - pivotZ);
+        };
+    }
+
+    private static double normalizeAngle(double angle) {
+        while (angle > Math.PI) angle -= 2.0 * Math.PI;
+        while (angle < -Math.PI) angle += 2.0 * Math.PI;
+        return angle;
+    }
+
+    private static double square(double v) {
+        return v * v;
+    }
+
+    private void carryStandingEntities(
+            long doorId,
+            @NotNull List<ColliderShulker> colliders,
+            @Nullable RotationStep rotationStep,
+            long tickId
+    ) {
+        Map<UUID, ContactCandidate> localCandidates = new HashMap<>();
 
         for (ColliderShulker collider : colliders) {
             Shulker shulker = collider.getShulker();
@@ -192,25 +367,25 @@ public class ShulkerListener implements Listener {
                 continue;
             }
             if (Bukkit.isOwnedByCurrentRegion(shulker)) {
-                collectColliderContacts(collider, shulker, localContacts);
+                collectStandingCandidates(collider, shulker, localCandidates);
             } else {
                 SchedulerUtil.runOnEntity(PLUGIN, shulker, () -> {
-                    Map<UUID, ContactSummary> remoteContacts = new HashMap<>();
-                    collectColliderContacts(collider, shulker, remoteContacts);
-                    applyContactsForTick(doorId, tickId, remoteContacts);
+                    Map<UUID, ContactCandidate> remoteCandidates = new HashMap<>();
+                    collectStandingCandidates(collider, shulker, remoteCandidates);
+                    dispatchToEntitySchedulers(doorId, tickId, rotationStep, remoteCandidates);
                 });
             }
         }
 
-        if (!localContacts.isEmpty()) {
-            applyContactsForTick(doorId, tickId, localContacts);
+        if (!localCandidates.isEmpty()) {
+            dispatchToEntitySchedulers(doorId, tickId, rotationStep, localCandidates);
         }
     }
 
-    private void collectColliderContacts(
+    private void collectStandingCandidates(
             @NotNull ColliderShulker collider,
             @NotNull Shulker shulker,
-            @NotNull Map<UUID, ContactSummary> contacts
+            @NotNull Map<UUID, ContactCandidate> candidates
     ) {
         if (!shulker.isValid()) {
             return;
@@ -222,12 +397,17 @@ public class ShulkerListener implements Listener {
         }
 
         BoundingBox shulkerBox = shulker.getBoundingBox();
-        BoundingBox topProbeBox = shulkerBox.clone().expand(0.02, 0.06, 0.02);
-        BoundingBox coreBox = shulkerBox.clone().expand(-0.05, -0.02, -0.05);
-        double shulkerMaxY = shulkerBox.getMaxY();
-        Vector colliderVel = collider.getLatestVelocity();
+        // Probe just around the top surface of the shulker where feet rest
+        BoundingBox supportProbe = new BoundingBox(
+                shulkerBox.getMinX() - 0.05,
+                shulkerBox.getMaxY() - 0.25,
+                shulkerBox.getMinZ() - 0.05,
+                shulkerBox.getMaxX() + 0.05,
+                shulkerBox.getMaxY() + 0.25,
+                shulkerBox.getMaxZ() + 0.05
+        );
 
-        for (Entity entity : world.getNearbyEntities(shulkerLoc, 2.5, 2.5, 2.5)) {
+        for (Entity entity : world.getNearbyEntities(shulkerLoc, 2.0, 2.0, 2.0)) {
             if (entity instanceof FallingBlock
                     || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsS")
                     || Objects.equals(entity.getCustomName(), "BigDoorsPhysicsAS")) {
@@ -241,129 +421,82 @@ public class ShulkerListener implements Listener {
                 continue;
             }
 
-            BoundingBox entityBox = entity.getBoundingBox();
-            if (!entityBox.overlaps(topProbeBox)) {
+            if (!entity.getBoundingBox().overlaps(supportProbe)) {
                 continue;
             }
 
-            double entityY = entity.getLocation().getY();
-            ContactSummary summary = contacts.computeIfAbsent(entity.getUniqueId(), uuid -> new ContactSummary(entity));
-            if (shulkerMaxY > summary.highestOverlapMaxY) {
-                summary.highestOverlapMaxY = shulkerMaxY;
-            }
-
-            if (entityY >= shulkerMaxY - 0.20) {
-                summary.hasTopSupport = true;
-                if (shulkerMaxY >= summary.maxTopSurfaceY) {
-                    summary.maxTopSurfaceY = shulkerMaxY;
-                    summary.topSupportVelocity = colliderVel;
-                }
-            } else if (entityBox.overlaps(coreBox)) {
-                summary.hasCoreEmbed = true;
-                if (shulkerMaxY >= summary.maxEmbedTopY) {
-                    summary.maxEmbedTopY = shulkerMaxY;
-                    summary.embedVelocity = colliderVel;
-                }
+            ContactCandidate candidate = candidates.computeIfAbsent(entity.getUniqueId(), uuid -> new ContactCandidate(entity));
+            if (shulkerBox.getMaxY() >= candidate.maxTopSurfaceY) {
+                candidate.maxTopSurfaceY = shulkerBox.getMaxY();
+                candidate.fallbackDelta = collider.getLastDelta();
             }
         }
     }
 
-    private void applyContactsForTick(long doorId, long tickId, @NotNull Map<UUID, ContactSummary> contacts) {
+    private void dispatchToEntitySchedulers(
+            long doorId,
+            long tickId,
+            @Nullable RotationStep rotationStep,
+            @NotNull Map<UUID, ContactCandidate> candidates
+    ) {
         Map<UUID, Long> handledMap = ENTITY_HANDLED_TICK.get(doorId);
         if (handledMap == null) {
             return;
         }
 
-        for (ContactSummary contact : contacts.values()) {
-            UUID entityId = contact.entity.getUniqueId();
+        for (ContactCandidate candidate : candidates.values()) {
+            UUID entityId = candidate.entity.getUniqueId();
             Long previousTick = handledMap.put(entityId, tickId);
             if (previousTick != null && previousTick >= tickId) {
                 continue;
             }
 
-            Entity entity = contact.entity;
-            SchedulerUtil.runOnEntity(PLUGIN, entity, () -> resolveEntityContact(entity, contact));
+            Entity entity = candidate.entity;
+            Vector fallbackDelta = candidate.fallbackDelta.clone();
+            double surfaceTopY = candidate.maxTopSurfaceY;
+
+            // Always run on the entity/player's own scheduler (never global/async)
+            entity.getScheduler().run(PLUGIN, scheduledTask -> {
+                if (!entity.isValid()) {
+                    return;
+                }
+
+                // Skip players/entities who are in the air so jumping is never blocked
+                if (!entity.isOnGround()) {
+                    return;
+                }
+
+                Location currentLoc = entity.getLocation();
+                if (currentLoc.getY() < surfaceTopY - 0.30) {
+                    return;
+                }
+
+                if (entity instanceof Player player) {
+                    try {
+                        BukkitReflectionUtil.resetFlyingCounters(player);
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                // Compute movement delta for the exact point under the player's feet
+                Vector delta = (rotationStep != null)
+                        ? rotationStep.computeDeltaAt(currentLoc)
+                        : fallbackDelta;
+
+                if (delta.lengthSquared() < 1e-10) {
+                    return;
+                }
+
+                Location targetLoc = currentLoc.clone().add(delta);
+                entity.teleportAsync(
+                        targetLoc,
+                        PlayerTeleportEvent.TeleportCause.PLUGIN,
+                        TeleportFlag.Relative.VELOCITY_X,
+                        TeleportFlag.Relative.VELOCITY_Y,
+                        TeleportFlag.Relative.VELOCITY_Z
+                );
+            }, null);
         }
-    }
-
-    private void resolveEntityContact(@NotNull Entity entity, @NotNull ContactSummary contact) {
-        if (!entity.isValid()) {
-            return;
-        }
-        if (entity instanceof Player player) {
-            try {
-                BukkitReflectionUtil.resetFlyingCounters(player);
-            } catch (Throwable ignored) {
-            }
-        }
-
-        Vector currentVel = entity.getVelocity();
-        double entityY = entity.getLocation().getY();
-
-        // Active Jump Guard: never fight a player or entity jumping off the moving structure
-        if (currentVel.getY() > 0.10 && entityY >= contact.highestOverlapMaxY - 0.35) {
-            return;
-        }
-
-        if (contact.hasTopSupport) {
-            double carryX = clamp(contact.topSupportVelocity.getX(), -0.35, 0.35);
-            double carryZ = clamp(contact.topSupportVelocity.getZ(), -0.35, 0.35);
-            double newY = currentVel.getY();
-
-            if (currentVel.getY() <= 0.08
-                    && contact.topSupportVelocity.getY() > 0.015
-                    && entityY < contact.maxTopSurfaceY + 0.02) {
-                newY = Math.max(currentVel.getY(), Math.min(contact.topSupportVelocity.getY() * 1.05, 0.32));
-            }
-
-            double horizSpeedSq = currentVel.getX() * currentVel.getX() + currentVel.getZ() * currentVel.getZ();
-            double newX;
-            double newZ;
-            if (horizSpeedSq < 0.0025) {
-                newX = carryX;
-                newZ = carryZ;
-            } else {
-                newX = blendHorizontalWalk(currentVel.getX(), carryX);
-                newZ = blendHorizontalWalk(currentVel.getZ(), carryZ);
-            }
-
-            if (Math.abs(newX - currentVel.getX()) > 0.002
-                    || Math.abs(newY - currentVel.getY()) > 0.002
-                    || Math.abs(newZ - currentVel.getZ()) > 0.002) {
-                entity.setVelocity(new Vector(newX, newY, newZ));
-            }
-            return;
-        }
-
-        if (contact.hasCoreEmbed) {
-            double embedDepth = contact.maxEmbedTopY - entityY;
-            if (embedDepth > 0.35) {
-                double lift = Math.min(embedDepth + 0.03, 0.65);
-                entity.teleportAsync(entity.getLocation().add(0, lift, 0));
-            } else if (embedDepth > 0.0) {
-                double liftVel = Math.max(currentVel.getY(), Math.min(0.28, embedDepth * 0.75 + 0.08));
-                double pushX = currentVel.getX() + clamp(contact.embedVelocity.getX(), -0.25, 0.25) * 0.4;
-                double pushZ = currentVel.getZ() + clamp(contact.embedVelocity.getZ(), -0.25, 0.25) * 0.4;
-                entity.setVelocity(new Vector(pushX, liftVel, pushZ));
-            }
-        }
-    }
-
-    private static double blendHorizontalWalk(double currentComponent, double carryComponent) {
-        if (Math.abs(carryComponent) < 0.005) {
-            return currentComponent;
-        }
-        // Only add light carry when aligned or gentle, never reversing the player's own movement
-        if (currentComponent * carryComponent < 0) {
-            return currentComponent;
-        }
-        double blended = currentComponent + carryComponent * 0.30;
-        double maxSigned = Math.max(Math.abs(currentComponent), Math.abs(carryComponent));
-        return clamp(blended, -maxSigned, maxSigned);
-    }
-
-    private static double clamp(double value, double min, double max) {
-        return Math.max(min, Math.min(max, value));
     }
 
     @EventHandler
@@ -381,8 +514,13 @@ public class ShulkerListener implements Listener {
         BLOCK_MOVERS.clear();
         DOOR_TICKS.clear();
         ENTITY_HANDLED_TICK.clear();
+        COLLIDERS_BY_BLOCK.clear();
         for (List<ColliderShulker> shulkers : COLLIDERS.values()) {
-            for (ColliderShulker shulker : shulkers) {
+            List<ColliderShulker> snapshot;
+            synchronized (shulkers) {
+                snapshot = new ArrayList<>(shulkers);
+            }
+            for (ColliderShulker shulker : snapshot) {
                 ENTITY_UUIDS.removeAll(shulker.getUUIDs());
                 shulker.removeImmediate();
             }
