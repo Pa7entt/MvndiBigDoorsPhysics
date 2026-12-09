@@ -19,8 +19,9 @@ public class Config {
     static final File configFile = new File(PLUGIN.getDataFolder(), "config.yml");
 
     static final Map<DoorType, CollisionMethod> collisionMethod = new ConcurrentHashMap<>(4);
-    static volatile boolean mergeGhastBoxes = true;
+    static volatile boolean mergeGhastBoxes = false;
     static volatile int maxGhastBoxSize = 4;
+    static volatile boolean useGhastCollisionTeam = false;
     static volatile boolean movePlayerWithShulker = true;
     static volatile boolean moveEntityWithShulker = true;
     static volatile boolean correctEndingClipping = true;
@@ -46,6 +47,9 @@ public class Config {
 
     static final String maxGhastBoxSizeComment =
             "# Maximum merged happy ghast box size in blocks (1 to 4, where 4 = scale 1.0)\n";
+
+    static final String useGhastCollisionTeamComment =
+            "# If true, add happy ghasts and players to a scoreboard team with COLLISION_RULE=NEVER instead of using setCollidable(false)\n";
 
     static final String movePlayerWithShulkerComment =
             "### Shulker Options\n" +
@@ -169,6 +173,13 @@ public class Config {
             needToUpgrade = true;
         }
 
+        if (config.contains("use-ghast-collision-team")) {
+            useGhastCollisionTeam = config.getBoolean("use-ghast-collision-team");
+        } else {
+            warnMissing("use-ghast-collision-team");
+            needToUpgrade = true;
+        }
+
         if (config.contains("move-player-with-shulker")) {
             movePlayerWithShulker = config.getBoolean("move-player-with-shulker");
         } else {
@@ -281,6 +292,9 @@ public class Config {
                     maxGhastBoxSizeComment +
                     "max-ghast-box-size: " + maxGhastBoxSize +
                     "\n\n" +
+                    useGhastCollisionTeamComment +
+                    "use-ghast-collision-team: " + useGhastCollisionTeam +
+                    "\n\n" +
                     movePlayerWithShulkerComment +
                     "move-player-with-shulker: " + movePlayerWithShulker +
                     "\n\n" +
@@ -370,6 +384,10 @@ public class Config {
 
     public static int maxGhastBoxSize() {
         return maxGhastBoxSize;
+    }
+
+    public static boolean useGhastCollisionTeam() {
+        return useGhastCollisionTeam;
     }
 
     public static boolean checkForUpdates() {

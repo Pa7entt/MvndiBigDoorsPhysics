@@ -1,6 +1,7 @@
 package net.bonn2.bigdoorsphysics.ghastmethod;
 
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import net.bonn2.bigdoorsphysics.util.Config;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -8,6 +9,9 @@ import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.HappyGhast;
+import org.bukkit.entity.Player;
+import org.bukkit.scoreboard.Scoreboard;
+import org.bukkit.scoreboard.Team;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -21,6 +25,7 @@ import static net.bonn2.bigdoorsphysics.BigDoorsPhysics.PLUGIN;
 public class ColliderGhast {
 
     public static final String CUSTOM_NAME = "BigDoorsPhysicsG";
+    public static final String COLLISION_TEAM_NAME = "bdp_ghast_nocollide";
     private static final Set<UUID> OWNED_UUIDS = ConcurrentHashMap.newKeySet();
 
     private final Location spawnLocation;
@@ -30,6 +35,7 @@ public class ColliderGhast {
 
     private volatile HappyGhast ghast;
     private volatile ScheduledTask tickTask;
+    private volatile Location lastTargetLoc;
     private volatile boolean stopped = false;
 
     public ColliderGhast(
@@ -81,10 +87,54 @@ public class ColliderGhast {
         entity.setRemoveWhenFarAway(false);
         entity.setPersistent(false);
 
+        if (Config.useGhastCollisionTeam()) {
+            entity.setCollidable(true);
+            addEntityToCollisionTeam(entity);
+        } else {
+            entity.setCollidable(false);
+        }
+
         AttributeInstance scaleAttr = entity.getAttribute(Attribute.SCALE);
         if (scaleAttr != null) {
             scaleAttr.setBaseValue(scale);
         }
+
+        AttributeInstance knockbackAttr = entity.getAttribute(Attribute.KNOCKBACK_RESISTANCE);
+        if (knockbackAttr != null) {
+            knockbackAttr.setBaseValue(1.0);
+        }
+    }
+
+    public static void addEntityToCollisionTeam(@NotNull Entity entity) {
+        if (!Config.useGhastCollisionTeam()) {
+            return;
+        }
+        String entry = (entity instanceof Player player) ? player.getName() : entity.getUniqueId().toString();
+        Bukkit.getGlobalRegionScheduler().execute(PLUGIN, () -> {
+            Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
+            Team team = board.getTeam(COLLISION_TEAM_NAME);
+            if (team == null) {
+                team = board.registerNewTeam(COLLISION_TEAM_NAME);
+                team.setOption(Team.Option.COLLISION_RULE, Team.OptionStatus.NEVER);
+            }
+            if (!team.hasEntry(entry)) {
+                team.addEntry(entry);
+            }
+        });
+    }
+
+    public static void removeEntityFromCollisionTeam(@NotNull Entity entity) {
+        if (!Config.useGhastCollisionTeam()) {
+            return;
+        }
+        String entry = (entity instanceof Player player) ? player.getName() : entity.getUniqueId().toString();
+        Bukkit.getGlobalRegionScheduler().execute(PLUGIN, () -> {
+            Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
+            Team team = board.getTeam(COLLISION_TEAM_NAME);
+            if (team != null && team.hasEntry(entry)) {
+                team.removeEntry(entry);
+            }
+        });
     }
 
     public void spawnAndStart() {
@@ -99,10 +149,12 @@ public class ColliderGhast {
         HappyGhast spawned = world.spawn(spawnLocation, HappyGhast.class, entity -> configurePlatformGhast(entity, scale));
         if (stopped) {
             OWNED_UUIDS.remove(spawned.getUniqueId());
+            removeEntityFromCollisionTeam(spawned);
             spawned.remove();
             return;
         }
         this.ghast = spawned;
+        this.lastTargetLoc = spawnLocation.clone();
         this.tickTask = spawned.getScheduler().runAtFixedRate(
                 PLUGIN,
                 task -> tick(spawned, task),
@@ -123,31 +175,38 @@ public class ColliderGhast {
             if (!anchorBlock.isValid()) {
                 return;
             }
-            Location nextLoc = anchorBlock.getLocation().add(anchorOffset);
-            nextLoc.setYaw(0.0f);
-            nextLoc.setPitch(0.0f);
-            currentGhast.teleportAsync(nextLoc);
+            moveIfNeeded(currentGhast, anchorBlock.getLocation().add(anchorOffset));
         } else {
             anchorBlock.getScheduler().run(PLUGIN, anchorTask -> {
                 if (stopped || !anchorBlock.isValid()) {
                     return;
                 }
                 Location nextLoc = anchorBlock.getLocation().add(anchorOffset);
-                nextLoc.setYaw(0.0f);
-                nextLoc.setPitch(0.0f);
                 currentGhast.getScheduler().run(PLUGIN, ghastTask -> {
                     if (!stopped && currentGhast.isValid()) {
-                        currentGhast.teleportAsync(nextLoc);
+                        moveIfNeeded(currentGhast, nextLoc);
                     }
                 }, null);
             }, null);
         }
     }
 
+    private void moveIfNeeded(@NotNull HappyGhast currentGhast, @NotNull Location nextLoc) {
+        nextLoc.setYaw(0.0f);
+        nextLoc.setPitch(0.0f);
+        Location prev = this.lastTargetLoc;
+        if (prev != null && prev.getWorld() == nextLoc.getWorld() && prev.distanceSquared(nextLoc) < 1e-8) {
+            return;
+        }
+        this.lastTargetLoc = nextLoc.clone();
+        currentGhast.teleportAsync(nextLoc);
+    }
+
     private void cleanupAfterRetired() {
         HappyGhast current = this.ghast;
         if (current != null) {
             OWNED_UUIDS.remove(current.getUniqueId());
+            removeEntityFromCollisionTeam(current);
         }
     }
 
@@ -160,6 +219,7 @@ public class ColliderGhast {
         HappyGhast current = this.ghast;
         if (current != null) {
             OWNED_UUIDS.remove(current.getUniqueId());
+            removeEntityFromCollisionTeam(current);
             current.getScheduler().run(PLUGIN, scheduledTask -> {
                 if (current.isValid()) {
                     current.remove();

@@ -1,5 +1,6 @@
 package net.bonn2.bigdoorsphysics.ghastmethod;
 
+import net.bonn2.bigdoorsphysics.util.Config;
 import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
 import org.bukkit.Location;
 import org.bukkit.Particle;
@@ -40,9 +41,9 @@ public class TestGhastCommand implements CommandExecutor {
             return true;
         }
 
-        double scale = 0.5;   // 2x2x2 block platform by default
-        double speed = 0.15;  // blocks per tick
-        int totalTicks = 160; // 8 seconds
+        double scale = 0.25;  // 1x1x1 block platform (base HappyGhast hitbox is 4x4x4)
+        double speed = 0.1;   // small consistent step per tick
+        int totalTicks = 200; // 10 seconds
 
         try {
             if (args.length >= 1) {
@@ -69,6 +70,9 @@ public class TestGhastCommand implements CommandExecutor {
             if (!player.isOnline()) {
                 return;
             }
+            if (Config.useGhastCollisionTeam()) {
+                ColliderGhast.addEntityToCollisionTeam(player);
+            }
             Location playerLoc = player.getLocation();
             World world = playerLoc.getWorld();
             if (world == null) {
@@ -76,11 +80,15 @@ public class TestGhastCommand implements CommandExecutor {
             }
 
             double boxSize = 4.0 * chosenScale;
-            // Align the top surface of the scaled HappyGhast right at the player's feet without teleporting the player
-            Location spawnLoc = playerLoc.clone();
-            spawnLoc.setY(playerLoc.getY() - boxSize);
-            spawnLoc.setYaw(0.0f);
-            spawnLoc.setPitch(0.0f);
+            // Spawn at the block's bottom center so the top surface aligns at the player's feet without teleporting the player
+            Location spawnLoc = new Location(
+                    world,
+                    playerLoc.getBlockX() + 0.5,
+                    playerLoc.getY() - boxSize,
+                    playerLoc.getBlockZ() + 0.5,
+                    0.0f,
+                    0.0f
+            );
 
             Vector dir = playerLoc.getDirection().setY(0);
             if (dir.lengthSquared() < 1e-4) {
@@ -101,10 +109,12 @@ public class TestGhastCommand implements CommandExecutor {
                 ));
 
                 AtomicInteger tickCount = new AtomicInteger(0);
+                final Location currentTarget = spawnLoc.clone();
                 ghast.getScheduler().runAtFixedRate(PLUGIN, task -> {
                     if (!ghast.isValid() || ACTIVE_TEST_GHASTS.get(player.getUniqueId()) != ghast) {
                         task.cancel();
                         ColliderGhast.untrackOwnedUUID(ghast.getUniqueId());
+                        ColliderGhast.removeEntityFromCollisionTeam(ghast);
                         if (ghast.isValid()) {
                             ghast.remove();
                         }
@@ -116,6 +126,7 @@ public class TestGhastCommand implements CommandExecutor {
                         task.cancel();
                         ACTIVE_TEST_GHASTS.remove(player.getUniqueId(), ghast);
                         ColliderGhast.untrackOwnedUUID(ghast.getUniqueId());
+                        ColliderGhast.removeEntityFromCollisionTeam(ghast);
                         ghast.remove();
                         player.getScheduler().run(PLUGIN, pt -> {
                             if (player.isOnline()) {
@@ -125,23 +136,25 @@ public class TestGhastCommand implements CommandExecutor {
                         return;
                     }
 
-                    Location loc = ghast.getLocation();
                     if (t > 20) {
-                        loc = loc.clone().add(stepDelta);
-                        loc.setYaw(0.0f);
-                        loc.setPitch(0.0f);
-                        ghast.teleportAsync(loc);
+                        currentTarget.add(stepDelta);
+                        currentTarget.setYaw(0.0f);
+                        currentTarget.setPitch(0.0f);
+                        ghast.teleportAsync(currentTarget.clone());
                     }
 
                     // Show corner particles on the top surface every 4 ticks so the invisible box edges are visible
                     if (t % 4 == 0) {
-                        double topY = loc.getY() + boxSize + 0.05;
-                        world.spawnParticle(Particle.HAPPY_VILLAGER, loc.getX() - halfSize, topY, loc.getZ() - halfSize, 1, 0, 0, 0, 0);
-                        world.spawnParticle(Particle.HAPPY_VILLAGER, loc.getX() + halfSize, topY, loc.getZ() - halfSize, 1, 0, 0, 0, 0);
-                        world.spawnParticle(Particle.HAPPY_VILLAGER, loc.getX() - halfSize, topY, loc.getZ() + halfSize, 1, 0, 0, 0, 0);
-                        world.spawnParticle(Particle.HAPPY_VILLAGER, loc.getX() + halfSize, topY, loc.getZ() + halfSize, 1, 0, 0, 0, 0);
+                        double topY = currentTarget.getY() + boxSize + 0.05;
+                        world.spawnParticle(Particle.HAPPY_VILLAGER, currentTarget.getX() - halfSize, topY, currentTarget.getZ() - halfSize, 1, 0, 0, 0, 0);
+                        world.spawnParticle(Particle.HAPPY_VILLAGER, currentTarget.getX() + halfSize, topY, currentTarget.getZ() - halfSize, 1, 0, 0, 0, 0);
+                        world.spawnParticle(Particle.HAPPY_VILLAGER, currentTarget.getX() - halfSize, topY, currentTarget.getZ() + halfSize, 1, 0, 0, 0, 0);
+                        world.spawnParticle(Particle.HAPPY_VILLAGER, currentTarget.getX() + halfSize, topY, currentTarget.getZ() + halfSize, 1, 0, 0, 0, 0);
                     }
-                }, () -> ColliderGhast.untrackOwnedUUID(ghast.getUniqueId()), 1L, 1L);
+                }, () -> {
+                    ColliderGhast.untrackOwnedUUID(ghast.getUniqueId());
+                    ColliderGhast.removeEntityFromCollisionTeam(ghast);
+                }, 1L, 1L);
             });
         }, null);
 
@@ -152,6 +165,7 @@ public class TestGhastCommand implements CommandExecutor {
         HappyGhast existing = ACTIVE_TEST_GHASTS.remove(playerId);
         if (existing != null) {
             ColliderGhast.untrackOwnedUUID(existing.getUniqueId());
+            ColliderGhast.removeEntityFromCollisionTeam(existing);
             existing.getScheduler().run(PLUGIN, task -> {
                 if (existing.isValid()) {
                     existing.remove();

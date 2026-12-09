@@ -14,11 +14,13 @@ import nl.pim16aap2.bigDoors.util.MyBlockData;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityMountEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.vehicle.VehicleEnterEvent;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.NotNull;
@@ -38,6 +40,14 @@ public class GhastListener implements Listener {
     private final Map<Long, List<ColliderGhast>> COLLIDERS = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledTask> INIT_TASKS = new ConcurrentHashMap<>();
     private final java.util.Set<Long> ACTIVE_DOORS = ConcurrentHashMap.newKeySet();
+
+    public GhastListener() {
+        if (Config.useGhastCollisionTeam()) {
+            for (Player player : PLUGIN.getServer().getOnlinePlayers()) {
+                ColliderGhast.addEntityToCollisionTeam(player);
+            }
+        }
+    }
 
     private record BlockCell(int x, int y, int z, Entity fBlock, Location loc) {
     }
@@ -168,8 +178,9 @@ public class GhastListener implements Listener {
 
         for (Entity fBlock : readyFBlocks) {
             if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
+                Location blockBottomCenter = toBlockBottomCenter(fBlock.getLocation());
                 ColliderGhast collider = new ColliderGhast(
-                        fBlock.getLocation(),
+                        blockBottomCenter,
                         SINGLE_BLOCK_GHAST_SCALE,
                         fBlock,
                         new Vector(0, 0, 0)
@@ -178,11 +189,12 @@ public class GhastListener implements Listener {
                 SchedulerUtil.runOnRegion(PLUGIN, collider.getSpawnLocation(), collider::spawnAndStart);
             } else {
                 fBlock.getScheduler().run(PLUGIN, task -> {
-                    if (!fBlock.isValid() || !COLLIDERS.containsKey(doorUid)) {
+                    if (!fBlock.isValid() || !ACTIVE_DOORS.contains(doorUid) || !COLLIDERS.containsKey(doorUid)) {
                         return;
                     }
+                    Location blockBottomCenter = toBlockBottomCenter(fBlock.getLocation());
                     ColliderGhast collider = new ColliderGhast(
-                            fBlock.getLocation(),
+                            blockBottomCenter,
                             SINGLE_BLOCK_GHAST_SCALE,
                             fBlock,
                             new Vector(0, 0, 0)
@@ -192,6 +204,15 @@ public class GhastListener implements Listener {
                 }, null);
             }
         }
+    }
+
+    private static @NotNull Location toBlockBottomCenter(@NotNull Location loc) {
+        Location aligned = loc.clone();
+        aligned.setX(loc.getBlockX() + 0.5);
+        aligned.setZ(loc.getBlockZ() + 0.5);
+        aligned.setYaw(0.0f);
+        aligned.setPitch(0.0f);
+        return aligned;
     }
 
     /**
@@ -311,6 +332,13 @@ public class GhastListener implements Listener {
     public void onGhastInteract(@NotNull PlayerInteractEntityEvent event) {
         if (ColliderGhast.isOwnedUUID(event.getRightClicked().getUniqueId())) {
             event.setCancelled(true);
+        }
+    }
+
+    @EventHandler
+    public void onPlayerJoin(@NotNull PlayerJoinEvent event) {
+        if (Config.useGhastCollisionTeam()) {
+            ColliderGhast.addEntityToCollisionTeam(event.getPlayer());
         }
     }
 
