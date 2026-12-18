@@ -118,15 +118,14 @@ public class GhastListener implements Listener {
             existingInit.cancel();
         }
 
-        AtomicInteger attempts = new AtomicInteger(0);
-        ScheduledTask initTask = SchedulerUtil.runRegionAtFixedRate(
+        ScheduledTask doorTask = SchedulerUtil.runRegionAtFixedRate(
                 PLUGIN,
                 door.getMinimum(),
-                task -> tryInitializeDoorColliders(doorUid, mover, logClose, task, attempts),
+                task -> tickPacketOrInitDoor(doorUid, mover, logClose, task),
                 1L,
                 1L
         );
-        INIT_TASKS.put(doorUid, initTask);
+        INIT_TASKS.put(doorUid, doorTask);
     }
 
     @EventHandler
@@ -208,14 +207,48 @@ public class GhastListener implements Listener {
         }
     }
 
+    private void tickPacketOrInitDoor(
+            long doorUid,
+            @NotNull BlockMover mover,
+            boolean isDrawbridgeClose,
+            @NotNull ScheduledTask doorTask
+    ) {
+        if (!ACTIVE_DOORS.contains(doorUid)) {
+            doorTask.cancel();
+            INIT_TASKS.remove(doorUid, doorTask);
+            return;
+        }
+
+        tryInitializeDoorColliders(doorUid, mover, isDrawbridgeClose, doorTask);
+
+        if (Config.usePacketColliders()) {
+            List<PacketColliderGhast> packetList = PACKET_COLLIDERS.get(doorUid);
+            if (packetList != null) {
+                List<PacketColliderGhast> snapshot;
+                synchronized (packetList) {
+                    snapshot = new ArrayList<>(packetList);
+                }
+                for (PacketColliderGhast pc : snapshot) {
+                    pc.tickFromRegion();
+                }
+            }
+        }
+    }
+
     private void tryInitializeDoorColliders(
             long doorUid,
             @NotNull BlockMover mover,
             boolean isDrawbridgeClose,
-            @NotNull ScheduledTask initTask,
-            @NotNull AtomicInteger attempts
+            @NotNull ScheduledTask initTask
     ) {
-        if (!ACTIVE_DOORS.contains(doorUid) || attempts.incrementAndGet() > 40) {
+        if (!ACTIVE_DOORS.contains(doorUid)) {
+            initTask.cancel();
+            INIT_TASKS.remove(doorUid, initTask);
+            return;
+        }
+
+        Set<Integer> initialized = INITIALIZED_BLOCKS.get(doorUid);
+        if (initialized == null) {
             initTask.cancel();
             INIT_TASKS.remove(doorUid, initTask);
             return;
@@ -226,10 +259,13 @@ public class GhastListener implements Listener {
             return;
         }
 
-        Set<Integer> initialized = INITIALIZED_BLOCKS.get(doorUid);
-        if (initialized == null) {
-            initTask.cancel();
-            INIT_TASKS.remove(doorUid, initTask);
+        if (initialized.size() >= doorBlocks.size()
+                && (!Config.usePacketColliders() || mover.getDoor().getType() != DoorType.DRAWBRIDGE
+                || Config.ghastDrawbridgeSubdivisions() <= 1 || SUBDIVISIONS_ADDED.contains(doorUid))) {
+            if (!Config.usePacketColliders()) {
+                initTask.cancel();
+                INIT_TASKS.remove(doorUid, initTask);
+            }
             return;
         }
 
@@ -247,12 +283,12 @@ public class GhastListener implements Listener {
         }
 
         boolean allBlocksReady = totalReadyCount >= doorBlocks.size();
-        if (allBlocksReady) {
+        if (allBlocksReady && !Config.usePacketColliders()) {
             initTask.cancel();
             INIT_TASKS.remove(doorUid, initTask);
         }
 
-        if (newlyReadyBlocks.isEmpty()) {
+        if (newlyReadyBlocks.isEmpty() && (!allBlocksReady || SUBDIVISIONS_ADDED.contains(doorUid))) {
             return;
         }
 
@@ -513,7 +549,11 @@ public class GhastListener implements Listener {
                 );
                 packetList.add(midCollider);
                 teamEntries.add(midCollider.getTeamEntry());
-                SchedulerUtil.runOnEntity(PLUGIN, fBlockA, midCollider::start);
+                if (Bukkit.isOwnedByCurrentRegion(fBlockA)) {
+                    midCollider.start();
+                } else {
+                    SchedulerUtil.runOnEntity(PLUGIN, fBlockA, midCollider::start);
+                }
             }
         }
     }
