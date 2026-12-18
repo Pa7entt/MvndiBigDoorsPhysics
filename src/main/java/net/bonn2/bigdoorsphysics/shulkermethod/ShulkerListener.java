@@ -4,9 +4,11 @@ import io.papermc.paper.entity.TeleportFlag;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.bonn2.bigdoorsphysics.util.CollisionMethod;
 import net.bonn2.bigdoorsphysics.util.Config;
+import net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics;
 import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
 import nl.pim16aap2.bigDoors.BigDoors;
 import nl.pim16aap2.bigDoors.Door;
+import nl.pim16aap2.bigDoors.events.DoorEventToggle;
 import nl.pim16aap2.bigDoors.events.DoorEventToggleEnd;
 import nl.pim16aap2.bigDoors.events.DoorEventToggleStart;
 import nl.pim16aap2.bigDoors.moveBlocks.BlockMover;
@@ -49,6 +51,8 @@ public class ShulkerListener implements Listener {
     private final Map<Long, BlockMover> BLOCK_MOVERS = new ConcurrentHashMap<>();
     private final Map<Long, List<ColliderShulker>> COLLIDERS = new ConcurrentHashMap<>();
     private final Map<Long, Map<UUID, ColliderShulker>> COLLIDERS_BY_BLOCK = new ConcurrentHashMap<>();
+    private final Map<Long, List<PacketColliderShulker>> PACKET_COLLIDERS = new ConcurrentHashMap<>();
+    private final Map<Long, Map<UUID, PacketColliderShulker>> PACKET_BY_BLOCK = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledTask> DOOR_TASKS = new ConcurrentHashMap<>();
     private final Map<Long, AtomicLong> DOOR_TICKS = new ConcurrentHashMap<>();
     private final Map<Long, Map<UUID, Long>> ENTITY_HANDLED_TICK = new ConcurrentHashMap<>();
@@ -112,17 +116,22 @@ public class ShulkerListener implements Listener {
 
     @EventHandler
     public void onBigDoorsToggleStart(@NotNull DoorEventToggleStart startEvent) {
-        if (!Config.getCollisionMethod().getOrDefault(startEvent.getDoor().getType(), CollisionMethod.NONE).equals(CollisionMethod.SHULKER)) {
+        Door door = startEvent.getDoor();
+        if (!Config.getCollisionMethod().getOrDefault(door.getType(), CollisionMethod.NONE).equals(CollisionMethod.SHULKER)) {
             return;
         }
         if (startEvent.instantOpen()) {
             return;
         }
-        long doorUid = startEvent.getDoor().getDoorUID();
+        long doorUid = door.getDoorUID();
         BlockMover mover = BigDoors.get().getCommander().getBlockMover(doorUid);
         if (mover == null) {
             return;
         }
+        boolean isClosingDrawbridge = (door.getType() == DoorType.DRAWBRIDGE
+                && startEvent.getToggleType() == DoorEventToggle.ToggleType.CLOSE);
+        DoorPlayerPhysics.registerDoor(doorUid, door, CollisionMethod.SHULKER, isClosingDrawbridge);
+
         BLOCK_MOVERS.put(doorUid, mover);
         DOOR_TICKS.put(doorUid, new AtomicLong(0));
         ENTITY_HANDLED_TICK.put(doorUid, new ConcurrentHashMap<>());
@@ -132,7 +141,7 @@ public class ShulkerListener implements Listener {
         }
         ScheduledTask task = SchedulerUtil.runRegionAtFixedRate(
                 PLUGIN,
-                startEvent.getDoor().getMinimum(),
+                door.getMinimum(),
                 scheduledTask -> updateDoor(doorUid, scheduledTask),
                 1L,
                 1L
@@ -142,13 +151,14 @@ public class ShulkerListener implements Listener {
 
     @EventHandler
     public void onBigDoorsToggleEnd(@NotNull DoorEventToggleEnd endEvent) {
-        if (!Config.getCollisionMethod().getOrDefault(endEvent.getDoor().getType(), CollisionMethod.NONE).equals(CollisionMethod.SHULKER)) {
+        Door door = endEvent.getDoor();
+        if (!Config.getCollisionMethod().getOrDefault(door.getType(), CollisionMethod.NONE).equals(CollisionMethod.SHULKER)) {
             return;
         }
         if (endEvent.instantOpen()) {
             return;
         }
-        long doorUid = endEvent.getDoor().getDoorUID();
+        long doorUid = door.getDoorUID();
         ScheduledTask task = DOOR_TASKS.remove(doorUid);
         if (task != null) {
             task.cancel();
@@ -157,6 +167,26 @@ public class ShulkerListener implements Listener {
         DOOR_TICKS.remove(doorUid);
         ENTITY_HANDLED_TICK.remove(doorUid);
         COLLIDERS_BY_BLOCK.remove(doorUid);
+        PACKET_BY_BLOCK.remove(doorUid);
+
+        DoorPlayerPhysics.markDoorEnding(doorUid);
+
+        List<PacketColliderShulker> packetShulkers = PACKET_COLLIDERS.remove(doorUid);
+        if (packetShulkers != null) {
+            List<PacketColliderShulker> snapshot;
+            synchronized (packetShulkers) {
+                snapshot = new ArrayList<>(packetShulkers);
+            }
+            SchedulerUtil.runRegionDelayed(PLUGIN, door.getMinimum(), () -> {
+                DoorPlayerPhysics.resolveEndingClippingForDoor(door);
+                DoorPlayerPhysics.unregisterDoor(doorUid);
+                for (PacketColliderShulker ps : snapshot) {
+                    ps.stopAndDestroy();
+                }
+            }, 2L);
+        } else {
+            DoorPlayerPhysics.unregisterDoor(doorUid);
+        }
 
         List<ColliderShulker> blocks = COLLIDERS.remove(doorUid);
         if (blocks != null) {
@@ -186,6 +216,11 @@ public class ShulkerListener implements Listener {
 
         List<MyBlockData> doorBlocks = mover.getSavedBlocks();
         if (doorBlocks.isEmpty()) {
+            return;
+        }
+
+        if (Config.usePacketColliders()) {
+            updatePacketShulkers(id, door, doorType, doorBlocks);
             return;
         }
 
@@ -268,6 +303,131 @@ public class ShulkerListener implements Listener {
                 }
             }
         }
+    }
+
+    private void updatePacketShulkers(
+            long id,
+            @NotNull Door door,
+            @NotNull DoorType doorType,
+            @NotNull List<MyBlockData> doorBlocks
+    ) {
+        List<PacketColliderShulker> existing = PACKET_COLLIDERS.get(id);
+        Map<UUID, PacketColliderShulker> byBlock = PACKET_BY_BLOCK.get(id);
+        if (existing != null && byBlock != null) {
+            for (MyBlockData doorBlock : doorBlocks) {
+                Entity fBlock = doorBlock.getFBlock();
+                if (fBlock == null) {
+                    continue;
+                }
+                PacketColliderShulker ps = byBlock.get(fBlock.getUniqueId());
+                if (ps == null) {
+                    continue;
+                }
+                if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
+                    ps.moveTo(fBlock.getLocation());
+                } else {
+                    fBlock.getScheduler().run(PLUGIN, t -> {
+                        if (fBlock.isValid()) {
+                            ps.moveTo(fBlock.getLocation());
+                        }
+                    }, null);
+                }
+            }
+
+            List<PacketColliderShulker> snapshot;
+            synchronized (existing) {
+                snapshot = new ArrayList<>(existing);
+            }
+            DoorPlayerPhysics.RotationStep step = computePacketRotationStep(door, snapshot);
+            DoorPlayerPhysics.setRotationStep(id, step);
+        } else {
+            List<PacketColliderShulker> packetList = Collections.synchronizedList(new ArrayList<>(doorBlocks.size()));
+            Map<UUID, PacketColliderShulker> blockMap = new ConcurrentHashMap<>();
+            PACKET_COLLIDERS.put(id, packetList);
+            PACKET_BY_BLOCK.put(id, blockMap);
+
+            for (MyBlockData doorBlock : doorBlocks) {
+                Entity fBlock = doorBlock.getFBlock();
+                if (fBlock == null) {
+                    continue;
+                }
+                UUID blockId = fBlock.getUniqueId();
+                if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
+                    PacketColliderShulker ps = new PacketColliderShulker(id, fBlock.getLocation(), doorType);
+                    blockMap.put(blockId, ps);
+                    packetList.add(ps);
+                    ps.place();
+                } else {
+                    fBlock.getScheduler().run(PLUGIN, t -> {
+                        if (!fBlock.isValid() || !PACKET_COLLIDERS.containsKey(id)) {
+                            return;
+                        }
+                        PacketColliderShulker ps = new PacketColliderShulker(id, fBlock.getLocation(), doorType);
+                        blockMap.put(blockId, ps);
+                        packetList.add(ps);
+                        ps.place();
+                    }, null);
+                }
+            }
+        }
+    }
+
+    private @Nullable DoorPlayerPhysics.RotationStep computePacketRotationStep(
+            @NotNull Door door,
+            @NotNull List<PacketColliderShulker> colliders
+    ) {
+        DoorType type = door.getType();
+        if (type != DoorType.DRAWBRIDGE && type != DoorType.DOOR) {
+            return null;
+        }
+        Location engine = door.getEngine();
+        if (engine == null) {
+            return null;
+        }
+
+        double pivotX = engine.getBlockX() + 0.5;
+        double pivotY = engine.getBlockY();
+        double pivotZ = engine.getBlockZ() + 0.5;
+
+        DoorPlayerPhysics.RotationPlane plane;
+        if (type == DoorType.DOOR) {
+            plane = DoorPlayerPhysics.RotationPlane.XZ;
+        } else {
+            DoorDirection engSide = door.getEngSide();
+            if (engSide == null) {
+                engSide = door.getLookingDir();
+            }
+            boolean ns = (engSide == DoorDirection.NORTH || engSide == DoorDirection.SOUTH);
+            plane = ns ? DoorPlayerPhysics.RotationPlane.YZ : DoorPlayerPhysics.RotationPlane.XY;
+        }
+
+        double bestRadiusSq = 0.25;
+        double bestDeltaAngle = 0.0;
+        boolean found = false;
+
+        for (PacketColliderShulker collider : colliders) {
+            Location prev = collider.getPrevBlockLocation();
+            Location curr = collider.getCurrBlockLocation();
+            double radiusSq = switch (plane) {
+                case YZ -> square(curr.getY() - pivotY) + square(curr.getZ() - pivotZ);
+                case XY -> square(curr.getX() - pivotX) + square(curr.getY() - pivotY);
+                case XZ -> square(curr.getX() - pivotX) + square(curr.getZ() - pivotZ);
+            };
+            if (radiusSq <= bestRadiusSq) {
+                continue;
+            }
+            double prevAngle = angleInPlane(RotationPlane.valueOf(plane.name()), prev, pivotX, pivotY, pivotZ);
+            double currAngle = angleInPlane(RotationPlane.valueOf(plane.name()), curr, pivotX, pivotY, pivotZ);
+            double dTheta = normalizeAngle(currAngle - prevAngle);
+            bestRadiusSq = radiusSq;
+            bestDeltaAngle = dTheta;
+            found = true;
+        }
+
+        if (!found || Math.abs(bestDeltaAngle) < 1e-7) {
+            return null;
+        }
+        return new DoorPlayerPhysics.RotationStep(plane, pivotX, pivotY, pivotZ, bestDeltaAngle);
     }
 
     /**
@@ -515,6 +675,17 @@ public class ShulkerListener implements Listener {
         DOOR_TICKS.clear();
         ENTITY_HANDLED_TICK.clear();
         COLLIDERS_BY_BLOCK.clear();
+        PACKET_BY_BLOCK.clear();
+        for (List<PacketColliderShulker> packetShulkers : PACKET_COLLIDERS.values()) {
+            List<PacketColliderShulker> snapshot;
+            synchronized (packetShulkers) {
+                snapshot = new ArrayList<>(packetShulkers);
+            }
+            for (PacketColliderShulker ps : snapshot) {
+                ps.stopAndDestroy();
+            }
+        }
+        PACKET_COLLIDERS.clear();
         for (List<ColliderShulker> shulkers : COLLIDERS.values()) {
             List<ColliderShulker> snapshot;
             synchronized (shulkers) {

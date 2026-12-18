@@ -29,6 +29,10 @@ public class Config {
     static volatile boolean ghastDelayedRemoval = false;
     static volatile double ghastTopYBias = 0.0;
     static volatile boolean debugDrawbridgeCloseLog = false;
+    static volatile boolean usePacketColliders = PLUGIN.getServer().getPluginManager().isPluginEnabled("packetevents");
+    static volatile double drawbridgeStepHeight = 1.05;
+    static volatile boolean drawbridgeRisingLift = true;
+    static volatile double packetColliderLead = 1.0;
     static volatile boolean movePlayerWithShulker = true;
     static volatile boolean moveEntityWithShulker = true;
     static volatile boolean correctEndingClipping = true;
@@ -78,6 +82,20 @@ public class Config {
 
     static final String debugDrawbridgeCloseLogComment =
             "# If true, log tip ghast-to-block position error every tick while a drawbridge closes\n";
+
+    static final String usePacketCollidersComment =
+            "### Packet Physics & Rising Drawbridge Options\n" +
+            "\n" +
+            "# Send colliders via PacketEvents only (requires packetevents) so the server has no hitbox to rubberband against when bridges rise\n";
+
+    static final String drawbridgeStepHeightComment =
+            "# Temporary player STEP_HEIGHT attribute near active drawbridges so tilted blocks can be walked smoothly (0.6 = vanilla default)\n";
+
+    static final String drawbridgeRisingLiftComment =
+            "# Lift grounded players vertically with relative-Y packets on rising drawbridges so jumping works without teleporting X/Z back\n";
+
+    static final String packetColliderLeadComment =
+            "# Ticks of velocity lead applied to packet colliders to counter client 3-tick entity interpolation lag\n";
 
     static final String movePlayerWithShulkerComment =
             "### Shulker Options\n" +
@@ -257,6 +275,34 @@ public class Config {
             needToUpgrade = true;
         }
 
+        if (config.contains("use-packet-colliders")) {
+            usePacketColliders = config.getBoolean("use-packet-colliders");
+        } else {
+            warnMissing("use-packet-colliders");
+            needToUpgrade = true;
+        }
+
+        if (config.contains("drawbridge-step-height")) {
+            drawbridgeStepHeight = Math.max(0.6, Math.min(2.0, config.getDouble("drawbridge-step-height")));
+        } else {
+            warnMissing("drawbridge-step-height");
+            needToUpgrade = true;
+        }
+
+        if (config.contains("drawbridge-rising-lift")) {
+            drawbridgeRisingLift = config.getBoolean("drawbridge-rising-lift");
+        } else {
+            warnMissing("drawbridge-rising-lift");
+            needToUpgrade = true;
+        }
+
+        if (config.contains("packet-collider-lead")) {
+            packetColliderLead = Math.max(0.0, Math.min(3.0, config.getDouble("packet-collider-lead")));
+        } else {
+            warnMissing("packet-collider-lead");
+            needToUpgrade = true;
+        }
+
         if (config.contains("move-player-with-shulker")) {
             movePlayerWithShulker = config.getBoolean("move-player-with-shulker");
         } else {
@@ -393,6 +439,18 @@ public class Config {
                     debugDrawbridgeCloseLogComment +
                     "debug-drawbridge-close-log: " + debugDrawbridgeCloseLog +
                     "\n\n" +
+                    usePacketCollidersComment +
+                    "use-packet-colliders: " + usePacketColliders +
+                    "\n\n" +
+                    drawbridgeStepHeightComment +
+                    "drawbridge-step-height: " + drawbridgeStepHeight +
+                    "\n\n" +
+                    drawbridgeRisingLiftComment +
+                    "drawbridge-rising-lift: " + drawbridgeRisingLift +
+                    "\n\n" +
+                    packetColliderLeadComment +
+                    "packet-collider-lead: " + packetColliderLead +
+                    "\n\n" +
                     movePlayerWithShulkerComment +
                     "move-player-with-shulker: " + movePlayerWithShulker +
                     "\n\n" +
@@ -514,6 +572,22 @@ public class Config {
 
     public static boolean debugDrawbridgeCloseLog() {
         return debugDrawbridgeCloseLog;
+    }
+
+    public static boolean usePacketColliders() {
+        return usePacketColliders && PLUGIN.getServer().getPluginManager().isPluginEnabled("packetevents");
+    }
+
+    public static double drawbridgeStepHeight() {
+        return drawbridgeStepHeight;
+    }
+
+    public static boolean drawbridgeRisingLift() {
+        return drawbridgeRisingLift;
+    }
+
+    public static double packetColliderLead() {
+        return packetColliderLead;
     }
 
     public static boolean checkForUpdates() {

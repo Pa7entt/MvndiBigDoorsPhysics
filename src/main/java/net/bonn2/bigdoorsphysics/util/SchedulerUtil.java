@@ -57,6 +57,15 @@ public final class SchedulerUtil {
         return Bukkit.getRegionScheduler().runAtFixedRate(plugin, location, task, initialDelayTicks, periodTicks);
     }
 
+    public static @NotNull ScheduledTask runRegionDelayed(
+            @NotNull Plugin plugin,
+            @NotNull Location location,
+            @NotNull Runnable task,
+            long delayTicks
+    ) {
+        return Bukkit.getRegionScheduler().runDelayed(plugin, location, t -> task.run(), Math.max(1L, delayTicks));
+    }
+
     public static void runOnEntity(@NotNull Plugin plugin, @NotNull Entity entity, @NotNull Runnable task) {
         runOnEntity(plugin, entity, task, null);
     }

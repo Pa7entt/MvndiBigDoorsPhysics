@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'net.bonn2'
-version = '2.6.4-folia'
+version = '2.7.0-folia'
 
 repositories {
     mavenCentral()

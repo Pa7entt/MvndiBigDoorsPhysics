@@ -141,10 +141,26 @@ public class ColliderGhast {
     }
 
     public static void addEntityToCollisionTeam(@NotNull Entity entity) {
-        if (!Config.useGhastCollisionTeam()) {
+        if (!Config.useGhastCollisionTeam() && !Config.usePacketColliders()) {
             return;
         }
         String entry = (entity instanceof Player player) ? player.getName() : entity.getUniqueId().toString();
+        addEntriesToCollisionTeam(java.util.List.of(entry), Config.usePacketColliders());
+    }
+
+    public static void removeEntityFromCollisionTeam(@NotNull Entity entity) {
+        if (!Config.useGhastCollisionTeam() && !Config.usePacketColliders()) {
+            return;
+        }
+        String entry = (entity instanceof Player player) ? player.getName() : entity.getUniqueId().toString();
+        removeEntriesFromCollisionTeam(java.util.List.of(entry), Config.usePacketColliders());
+    }
+
+    public static void addEntriesToCollisionTeam(@NotNull java.util.Collection<String> entries, boolean force) {
+        if ((!force && !Config.useGhastCollisionTeam()) || entries.isEmpty()) {
+            return;
+        }
+        java.util.List<String> snapshot = new java.util.ArrayList<>(entries);
         Bukkit.getGlobalRegionScheduler().execute(PLUGIN, () -> {
             Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
             Team team = board.getTeam(COLLISION_TEAM_NAME);
@@ -152,22 +168,20 @@ public class ColliderGhast {
                 team = board.registerNewTeam(COLLISION_TEAM_NAME);
                 team.setOption(Team.Option.COLLISION_RULE, Team.OptionStatus.NEVER);
             }
-            if (!team.hasEntry(entry)) {
-                team.addEntry(entry);
-            }
+            team.addEntries(snapshot);
         });
     }
 
-    public static void removeEntityFromCollisionTeam(@NotNull Entity entity) {
-        if (!Config.useGhastCollisionTeam()) {
+    public static void removeEntriesFromCollisionTeam(@NotNull java.util.Collection<String> entries, boolean force) {
+        if ((!force && !Config.useGhastCollisionTeam()) || entries.isEmpty()) {
             return;
         }
-        String entry = (entity instanceof Player player) ? player.getName() : entity.getUniqueId().toString();
+        java.util.List<String> snapshot = new java.util.ArrayList<>(entries);
         Bukkit.getGlobalRegionScheduler().execute(PLUGIN, () -> {
             Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
             Team team = board.getTeam(COLLISION_TEAM_NAME);
-            if (team != null && team.hasEntry(entry)) {
-                team.removeEntry(entry);
+            if (team != null) {
+                team.removeEntries(snapshot);
             }
         });
     }

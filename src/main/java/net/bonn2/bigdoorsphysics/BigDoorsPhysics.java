@@ -9,6 +9,7 @@ import net.bonn2.bigdoorsphysics.shulkermethod.ShulkerListener;
 import net.bonn2.bigdoorsphysics.shulkermethod.ShulkerPacketEditor;
 import net.bonn2.bigdoorsphysics.util.CollisionMethod;
 import net.bonn2.bigdoorsphysics.util.Config;
+import net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics;
 import net.bonn2.bigdoorsphysics.util.ModrinthUpdateChecker;
 import net.bonn2.bigdoorsphysics.util.SchedulerUtil;
 import net.bonn2.bigdoorsphysics.versions.VersionUtil;
@@ -24,6 +25,7 @@ public final class BigDoorsPhysics extends JavaPlugin {
     public static BarrierListener BARRIER_LISTENER;
     public static ShulkerListener SHULKER_LISTENER;
     public static GhastListener GHAST_LISTENER;
+    public static DoorPlayerPhysics DOOR_PLAYER_PHYSICS;
 
     @Override
     public void onEnable() {
@@ -53,6 +55,9 @@ public final class BigDoorsPhysics extends JavaPlugin {
         // Always register GhastListener so HAPPY_GHAST doors and /testghastplatform entities are protected
         GHAST_LISTENER = new GhastListener();
         getServer().getPluginManager().registerEvents(GHAST_LISTENER, this);
+
+        DOOR_PLAYER_PHYSICS = new DoorPlayerPhysics();
+        getServer().getPluginManager().registerEvents(DOOR_PLAYER_PHYSICS, this);
 
         metrics.addCustomChart(new Metrics.SimplePie("door_method", () -> Config.getCollisionMethod().getOrDefault(DoorType.DOOR, CollisionMethod.NONE).name()));
         metrics.addCustomChart(new Metrics.SimplePie("drawbridge_method", () -> Config.getCollisionMethod().getOrDefault(DoorType.DRAWBRIDGE, CollisionMethod.NONE).name()));
@@ -93,6 +98,9 @@ public final class BigDoorsPhysics extends JavaPlugin {
         }
         if (GHAST_LISTENER != null) {
             GHAST_LISTENER.shutdown();
+        }
+        if (DOOR_PLAYER_PHYSICS != null) {
+            DOOR_PLAYER_PHYSICS.shutdown();
         }
     }
 }
