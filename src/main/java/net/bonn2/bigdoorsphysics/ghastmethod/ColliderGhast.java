@@ -140,20 +140,53 @@ public class ColliderGhast {
         }
     }
 
+    public static void ensureCollisionTeamExists() {
+        Bukkit.getGlobalRegionScheduler().execute(PLUGIN, () -> {
+            Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
+            Team team = board.getTeam(COLLISION_TEAM_NAME);
+            if (team == null) {
+                team = board.registerNewTeam(COLLISION_TEAM_NAME);
+                team.setOption(Team.Option.COLLISION_RULE, Team.OptionStatus.NEVER);
+            } else if (team.getOption(Team.Option.COLLISION_RULE) != Team.OptionStatus.NEVER) {
+                team.setOption(Team.Option.COLLISION_RULE, Team.OptionStatus.NEVER);
+            }
+        });
+    }
+
+    public static void ensureCollisionTeamExistsForPlayer(@NotNull Player player) {
+        ensureCollisionTeamExists();
+        player.getScheduler().run(PLUGIN, task -> {
+            if (!player.isOnline()) {
+                return;
+            }
+            Scoreboard mainBoard = Bukkit.getScoreboardManager().getMainScoreboard();
+            Scoreboard playerBoard = player.getScoreboard();
+            if (playerBoard != mainBoard) {
+                Team team = playerBoard.getTeam(COLLISION_TEAM_NAME);
+                if (team == null) {
+                    team = playerBoard.registerNewTeam(COLLISION_TEAM_NAME);
+                    team.setOption(Team.Option.COLLISION_RULE, Team.OptionStatus.NEVER);
+                } else if (team.getOption(Team.Option.COLLISION_RULE) != Team.OptionStatus.NEVER) {
+                    team.setOption(Team.Option.COLLISION_RULE, Team.OptionStatus.NEVER);
+                }
+            }
+        }, null);
+    }
+
     public static void addEntityToCollisionTeam(@NotNull Entity entity) {
-        if (!Config.useGhastCollisionTeam() && !Config.usePacketColliders()) {
+        if (!Config.useGhastCollisionTeam()) {
             return;
         }
         String entry = (entity instanceof Player player) ? player.getName() : entity.getUniqueId().toString();
-        addEntriesToCollisionTeam(java.util.List.of(entry), Config.usePacketColliders());
+        addEntriesToCollisionTeam(java.util.List.of(entry), false);
     }
 
     public static void removeEntityFromCollisionTeam(@NotNull Entity entity) {
-        if (!Config.useGhastCollisionTeam() && !Config.usePacketColliders()) {
+        if (!Config.useGhastCollisionTeam()) {
             return;
         }
         String entry = (entity instanceof Player player) ? player.getName() : entity.getUniqueId().toString();
-        removeEntriesFromCollisionTeam(java.util.List.of(entry), Config.usePacketColliders());
+        removeEntriesFromCollisionTeam(java.util.List.of(entry), false);
     }
 
     public static void addEntriesToCollisionTeam(@NotNull java.util.Collection<String> entries, boolean force) {

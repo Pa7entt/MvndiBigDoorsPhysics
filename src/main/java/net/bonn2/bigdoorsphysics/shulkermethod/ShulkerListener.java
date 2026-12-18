@@ -50,9 +50,9 @@ public class ShulkerListener implements Listener {
 
     private final Map<Long, BlockMover> BLOCK_MOVERS = new ConcurrentHashMap<>();
     private final Map<Long, List<ColliderShulker>> COLLIDERS = new ConcurrentHashMap<>();
-    private final Map<Long, Map<UUID, ColliderShulker>> COLLIDERS_BY_BLOCK = new ConcurrentHashMap<>();
+    private final Map<Long, Map<Integer, ColliderShulker>> COLLIDERS_BY_BLOCK = new ConcurrentHashMap<>();
     private final Map<Long, List<PacketColliderShulker>> PACKET_COLLIDERS = new ConcurrentHashMap<>();
-    private final Map<Long, Map<UUID, PacketColliderShulker>> PACKET_BY_BLOCK = new ConcurrentHashMap<>();
+    private final Map<Long, Map<Integer, PacketColliderShulker>> PACKET_BY_BLOCK = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledTask> DOOR_TASKS = new ConcurrentHashMap<>();
     private final Map<Long, AtomicLong> DOOR_TICKS = new ConcurrentHashMap<>();
     private final Map<Long, Map<UUID, Long>> ENTITY_HANDLED_TICK = new ConcurrentHashMap<>();
@@ -225,26 +225,27 @@ public class ShulkerListener implements Listener {
         }
 
         List<ColliderShulker> existingShulkers = COLLIDERS.get(id);
-        Map<UUID, ColliderShulker> byBlock = COLLIDERS_BY_BLOCK.get(id);
+        Map<Integer, ColliderShulker> byBlock = COLLIDERS_BY_BLOCK.get(id);
         if (existingShulkers == null || byBlock == null) {
             existingShulkers = COLLIDERS.computeIfAbsent(id, k -> Collections.synchronizedList(new ArrayList<>(doorBlocks.size())));
             byBlock = COLLIDERS_BY_BLOCK.computeIfAbsent(id, k -> new ConcurrentHashMap<>());
         }
 
         List<CompletableFuture<Boolean>> moveFutures = new ArrayList<>(doorBlocks.size());
-        for (MyBlockData doorBlock : doorBlocks) {
+        for (int i = 0; i < doorBlocks.size(); i++) {
+            MyBlockData doorBlock = doorBlocks.get(i);
             Entity fBlock = doorBlock.getFBlock();
             if (fBlock == null) {
                 continue;
             }
-            UUID blockId = fBlock.getUniqueId();
-            ColliderShulker collider = byBlock.get(blockId);
+            Integer blockIndex = i;
+            ColliderShulker collider = byBlock.get(blockIndex);
             if (collider == null) {
                 final List<ColliderShulker> targetList = existingShulkers;
-                final Map<UUID, ColliderShulker> targetMap = byBlock;
+                final Map<Integer, ColliderShulker> targetMap = byBlock;
                 if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
                     ColliderShulker created = new ColliderShulker(fBlock.getLocation(), doorType);
-                    if (targetMap.putIfAbsent(blockId, created) == null) {
+                    if (targetMap.putIfAbsent(blockIndex, created) == null) {
                         targetList.add(created);
                         SchedulerUtil.runOnRegion(PLUGIN, created.getSpawnLocation(), () -> {
                             created.place();
@@ -257,7 +258,7 @@ public class ShulkerListener implements Listener {
                             return;
                         }
                         ColliderShulker created = new ColliderShulker(fBlock.getLocation(), doorType);
-                        if (targetMap.putIfAbsent(blockId, created) == null) {
+                        if (targetMap.putIfAbsent(blockIndex, created) == null) {
                             targetList.add(created);
                             created.place();
                             ENTITY_UUIDS.addAll(created.getUUIDs());
@@ -311,19 +312,20 @@ public class ShulkerListener implements Listener {
                 id,
                 k -> Collections.synchronizedList(new ArrayList<>(doorBlocks.size()))
         );
-        Map<UUID, PacketColliderShulker> byBlock = PACKET_BY_BLOCK.computeIfAbsent(id, k -> new ConcurrentHashMap<>());
+        Map<Integer, PacketColliderShulker> byBlock = PACKET_BY_BLOCK.computeIfAbsent(id, k -> new ConcurrentHashMap<>());
 
-        for (MyBlockData doorBlock : doorBlocks) {
+        for (int i = 0; i < doorBlocks.size(); i++) {
+            MyBlockData doorBlock = doorBlocks.get(i);
             Entity fBlock = doorBlock.getFBlock();
             if (fBlock == null) {
                 continue;
             }
-            UUID blockId = fBlock.getUniqueId();
-            PacketColliderShulker ps = byBlock.get(blockId);
+            Integer blockIndex = i;
+            PacketColliderShulker ps = byBlock.get(blockIndex);
             if (ps == null) {
                 if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
                     PacketColliderShulker created = new PacketColliderShulker(id, fBlock.getLocation(), doorType);
-                    if (byBlock.putIfAbsent(blockId, created) == null) {
+                    if (byBlock.putIfAbsent(blockIndex, created) == null) {
                         existing.add(created);
                         created.place();
                     }
@@ -333,7 +335,7 @@ public class ShulkerListener implements Listener {
                             return;
                         }
                         PacketColliderShulker created = new PacketColliderShulker(id, fBlock.getLocation(), doorType);
-                        if (byBlock.putIfAbsent(blockId, created) == null) {
+                        if (byBlock.putIfAbsent(blockIndex, created) == null) {
                             existing.add(created);
                             created.place();
                         }

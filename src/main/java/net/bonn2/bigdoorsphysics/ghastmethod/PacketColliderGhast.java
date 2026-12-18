@@ -15,10 +15,9 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerTe
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUpdateAttributes;
 import io.github.retrooper.packetevents.util.SpigotReflectionUtil;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
 import net.bonn2.bigdoorsphysics.util.Config;
 import net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics;
+import nl.pim16aap2.bigDoors.util.MyBlockData;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -44,21 +43,21 @@ public class PacketColliderGhast {
     private static final double VIEW_DISTANCE_SQ = 64.0 * 64.0;
     private static final double CULL_DISTANCE_SQ = 72.0 * 72.0;
     private static final double MAX_LEAD_DELTA_SQ = 4.0;
-    private static final String PACKET_TEAM_NAME = "bdp_pkt_nocollide";
 
     public record PlayerPos(String worldName, double x, double y, double z) {
     }
 
     private static final Map<UUID, PlayerPos> PLAYER_POSITIONS = new ConcurrentHashMap<>();
-    private static final Set<UUID> TEAM_INITIALIZED_PLAYERS = ConcurrentHashMap.newKeySet();
 
     private final long doorUid;
     private final Location spawnLocation;
     private final double scale;
     private final double boxSize;
     private final double halfSize;
-    private final Entity anchorBlock;
-    private final @Nullable Entity secondAnchorBlock;
+    private final @Nullable MyBlockData anchorBlockData;
+    private final @Nullable MyBlockData secondAnchorBlockData;
+    private volatile Entity anchorBlock;
+    private volatile @Nullable Entity secondAnchorBlock;
     private final double secondAnchorWeight;
     private final Vector anchorOffset;
     private final boolean logCloseError;
@@ -82,13 +81,30 @@ public class PacketColliderGhast {
             @NotNull Vector anchorOffset,
             boolean logCloseError
     ) {
+        this(doorUid, spawnLocation, scale, anchorBlock, null, secondAnchorBlock, null, secondAnchorWeight, anchorOffset, logCloseError);
+    }
+
+    public PacketColliderGhast(
+            long doorUid,
+            @NotNull Location spawnLocation,
+            double scale,
+            @NotNull Entity anchorBlock,
+            @Nullable MyBlockData anchorBlockData,
+            @Nullable Entity secondAnchorBlock,
+            @Nullable MyBlockData secondAnchorBlockData,
+            double secondAnchorWeight,
+            @NotNull Vector anchorOffset,
+            boolean logCloseError
+    ) {
         this.doorUid = doorUid;
         this.spawnLocation = spawnLocation.clone();
         this.scale = scale;
         this.boxSize = 4.0 * scale;
         this.halfSize = boxSize * 0.5;
         this.anchorBlock = anchorBlock;
+        this.anchorBlockData = anchorBlockData;
         this.secondAnchorBlock = secondAnchorBlock;
+        this.secondAnchorBlockData = secondAnchorBlockData;
         this.secondAnchorWeight = secondAnchorWeight;
         this.anchorOffset = anchorOffset.clone();
         this.logCloseError = logCloseError;
@@ -127,40 +143,9 @@ public class PacketColliderGhast {
     }
 
     public static void clearPlayerTeamState(@NotNull UUID uuid) {
-        TEAM_INITIALIZED_PLAYERS.remove(uuid);
     }
 
     public static void clearAllPlayerTeamStates() {
-        TEAM_INITIALIZED_PLAYERS.clear();
-    }
-
-    private static @NotNull String getActiveTeamName() {
-        return Config.useGhastCollisionTeam() ? ColliderGhast.COLLISION_TEAM_NAME : PACKET_TEAM_NAME;
-    }
-
-    private static void ensurePacketTeamForPlayer(@NotNull Player player) {
-        if (Config.useGhastCollisionTeam()) {
-            return;
-        }
-        if (!TEAM_INITIALIZED_PLAYERS.add(player.getUniqueId())) {
-            return;
-        }
-        WrapperPlayServerTeams.ScoreBoardTeamInfo info = new WrapperPlayServerTeams.ScoreBoardTeamInfo(
-                Component.empty(),
-                Component.empty(),
-                Component.empty(),
-                WrapperPlayServerTeams.NameTagVisibility.NEVER,
-                WrapperPlayServerTeams.CollisionRule.NEVER,
-                NamedTextColor.WHITE,
-                WrapperPlayServerTeams.OptionData.NONE
-        );
-        WrapperPlayServerTeams createTeam = new WrapperPlayServerTeams(
-                PACKET_TEAM_NAME,
-                WrapperPlayServerTeams.TeamMode.CREATE,
-                Optional.of(info),
-                Collections.emptyList()
-        );
-        PacketEvents.getAPI().getPlayerManager().sendPacketSilently(player, createTeam);
     }
 
     public int getEntityId() {
@@ -185,7 +170,6 @@ public class PacketColliderGhast {
 
         World world = initial.getWorld();
         if (world != null) {
-            syncViewers(world.getName(), initVec, false);
             DoorPlayerPhysics.updateColliderBox(
                     doorUid,
                     entityUuid,
@@ -201,11 +185,19 @@ public class PacketColliderGhast {
                             0.0
                     )
             );
+            syncViewers(world.getName(), initVec, false);
         }
 
-        ScheduledTask task = anchorBlock.getScheduler().runAtFixedRate(
+        scheduleTickTask(this.anchorBlock);
+    }
+
+    private void scheduleTickTask(@NotNull Entity anchor) {
+        if (stopped) {
+            return;
+        }
+        ScheduledTask task = anchor.getScheduler().runAtFixedRate(
                 PLUGIN,
-                scheduled -> tick(scheduled),
+                scheduled -> tick(anchor, scheduled),
                 null,
                 1L,
                 1L
@@ -213,35 +205,59 @@ public class PacketColliderGhast {
         this.tickTask = task;
     }
 
-    private void tick(@NotNull ScheduledTask task) {
-        if (stopped || !anchorBlock.isValid()) {
+    private void tick(@NotNull Entity currentAnchor, @NotNull ScheduledTask task) {
+        if (stopped) {
+            task.cancel();
+            return;
+        }
+        if (!currentAnchor.isValid()) {
+            Entity replacement = (anchorBlockData != null) ? anchorBlockData.getFBlock() : null;
+            if (replacement != null && replacement != currentAnchor && replacement.isValid()) {
+                this.anchorBlock = replacement;
+                if (Bukkit.isOwnedByCurrentRegion(replacement)) {
+                    updateFromAnchorLocation(replacement.getLocation());
+                }
+                task.cancel();
+                scheduleTickTask(replacement);
+                return;
+            }
             task.cancel();
             return;
         }
 
-        if (secondAnchorBlock == null) {
-            updateFromAnchorLocation(anchorBlock.getLocation());
+        Entity second = this.secondAnchorBlock;
+        if (second != null && !second.isValid() && secondAnchorBlockData != null) {
+            Entity secondReplacement = secondAnchorBlockData.getFBlock();
+            if (secondReplacement != null && secondReplacement.isValid()) {
+                second = secondReplacement;
+                this.secondAnchorBlock = secondReplacement;
+            }
+        }
+
+        if (second == null) {
+            updateFromAnchorLocation(currentAnchor.getLocation());
             return;
         }
 
-        if (Bukkit.isOwnedByCurrentRegion(secondAnchorBlock)) {
-            if (!secondAnchorBlock.isValid()) {
+        if (Bukkit.isOwnedByCurrentRegion(second)) {
+            if (!second.isValid()) {
                 return;
             }
             updateFromAnchorLocation(interpolateLocation(
-                    anchorBlock.getLocation(),
-                    secondAnchorBlock.getLocation(),
+                    currentAnchor.getLocation(),
+                    second.getLocation(),
                     secondAnchorWeight
             ));
         } else {
-            Location firstLoc = anchorBlock.getLocation();
-            secondAnchorBlock.getScheduler().run(PLUGIN, secondTask -> {
-                if (stopped || !secondAnchorBlock.isValid()) {
+            Location firstLoc = currentAnchor.getLocation();
+            final Entity finalSecond = second;
+            finalSecond.getScheduler().run(PLUGIN, secondTask -> {
+                if (stopped || !finalSecond.isValid()) {
                     return;
                 }
                 updateFromAnchorLocation(interpolateLocation(
                         firstLoc,
-                        secondAnchorBlock.getLocation(),
+                        finalSecond.getLocation(),
                         secondAnchorWeight
                 ));
             }, null);
@@ -342,6 +358,10 @@ public class PacketColliderGhast {
             }
             UUID playerUuid = player.getUniqueId();
             PlayerPos playerPos = PLAYER_POSITIONS.get(playerUuid);
+            if (playerPos == null && Bukkit.isOwnedByCurrentRegion(player)) {
+                updatePlayerPos(player);
+                playerPos = PLAYER_POSITIONS.get(playerUuid);
+            }
             if (playerPos == null) {
                 continue;
             }
@@ -372,13 +392,16 @@ public class PacketColliderGhast {
 
     private void sendSpawnPackets(@NotNull Player player, @NotNull Vector3d pos) {
         var pm = PacketEvents.getAPI().getPlayerManager();
-        ensurePacketTeamForPlayer(player);
-        WrapperPlayServerTeams addTeam = new WrapperPlayServerTeams(
-                getActiveTeamName(),
-                WrapperPlayServerTeams.TeamMode.ADD_ENTITIES,
-                Optional.empty(),
-                List.of(entityUuid.toString())
-        );
+        try {
+            WrapperPlayServerTeams addTeam = new WrapperPlayServerTeams(
+                    ColliderGhast.COLLISION_TEAM_NAME,
+                    WrapperPlayServerTeams.TeamMode.ADD_ENTITIES,
+                    Optional.empty(),
+                    List.of(entityUuid.toString())
+            );
+            pm.sendPacketSilently(player, addTeam);
+        } catch (Throwable ignored) {
+        }
         WrapperPlayServerSpawnEntity spawn = new WrapperPlayServerSpawnEntity(
                 entityId,
                 Optional.of(entityUuid),
@@ -393,7 +416,8 @@ public class PacketColliderGhast {
         List<EntityData<?>> metadata = List.of(
                 new EntityData<>(0, EntityDataTypes.BYTE, (byte) 0x20),
                 new EntityData<>(4, EntityDataTypes.BOOLEAN, true),
-                new EntityData<>(5, EntityDataTypes.BOOLEAN, true)
+                new EntityData<>(5, EntityDataTypes.BOOLEAN, true),
+                new EntityData<>(15, EntityDataTypes.BYTE, (byte) 0x01)
         );
         WrapperPlayServerEntityMetadata metaPacket = new WrapperPlayServerEntityMetadata(entityId, metadata);
         WrapperPlayServerUpdateAttributes scalePacket = new WrapperPlayServerUpdateAttributes(
@@ -404,7 +428,6 @@ public class PacketColliderGhast {
                         Collections.emptyList()
                 ))
         );
-        pm.sendPacketSilently(player, addTeam);
         pm.sendPacketSilently(player, spawn);
         pm.sendPacketSilently(player, metaPacket);
         pm.sendPacketSilently(player, scalePacket);
@@ -413,12 +436,15 @@ public class PacketColliderGhast {
     private void sendDestroy(@NotNull Player player) {
         var pm = PacketEvents.getAPI().getPlayerManager();
         pm.sendPacketSilently(player, new WrapperPlayServerDestroyEntities(entityId));
-        pm.sendPacketSilently(player, new WrapperPlayServerTeams(
-                getActiveTeamName(),
-                WrapperPlayServerTeams.TeamMode.REMOVE_ENTITIES,
-                Optional.empty(),
-                List.of(entityUuid.toString())
-        ));
+        try {
+            pm.sendPacketSilently(player, new WrapperPlayServerTeams(
+                    ColliderGhast.COLLISION_TEAM_NAME,
+                    WrapperPlayServerTeams.TeamMode.REMOVE_ENTITIES,
+                    Optional.empty(),
+                    List.of(entityUuid.toString())
+            ));
+        } catch (Throwable ignored) {
+        }
     }
 
     private static double distSq(@NotNull Vector3d a, @NotNull Vector3d b) {
@@ -436,7 +462,7 @@ public class PacketColliderGhast {
         }
         WrapperPlayServerDestroyEntities destroy = new WrapperPlayServerDestroyEntities(entityId);
         WrapperPlayServerTeams removeTeam = new WrapperPlayServerTeams(
-                getActiveTeamName(),
+                ColliderGhast.COLLISION_TEAM_NAME,
                 WrapperPlayServerTeams.TeamMode.REMOVE_ENTITIES,
                 Optional.empty(),
                 List.of(entityUuid.toString())
@@ -446,7 +472,10 @@ public class PacketColliderGhast {
             Player viewer = Bukkit.getPlayer(viewerId);
             if (viewer != null && viewer.isOnline()) {
                 pm.sendPacketSilently(viewer, destroy);
-                pm.sendPacketSilently(viewer, removeTeam);
+                try {
+                    pm.sendPacketSilently(viewer, removeTeam);
+                } catch (Throwable ignored) {
+                }
             }
         }
         viewers.clear();

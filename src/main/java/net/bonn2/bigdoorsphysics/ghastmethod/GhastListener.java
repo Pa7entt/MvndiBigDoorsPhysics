@@ -51,14 +51,21 @@ public class GhastListener implements Listener {
     private final Map<Long, List<ColliderGhast>> COLLIDERS = new ConcurrentHashMap<>();
     private final Map<Long, List<PacketColliderGhast>> PACKET_COLLIDERS = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledTask> INIT_TASKS = new ConcurrentHashMap<>();
-    private final Map<Long, Set<UUID>> INITIALIZED_BLOCKS = new ConcurrentHashMap<>();
+    private final Map<Long, Set<Integer>> INITIALIZED_BLOCKS = new ConcurrentHashMap<>();
     private final Set<Long> SUBDIVISIONS_ADDED = ConcurrentHashMap.newKeySet();
     private final Map<Long, Boolean> CLOSING_DRAWBRIDGES = new ConcurrentHashMap<>();
     private final Set<Long> ACTIVE_DOORS = ConcurrentHashMap.newKeySet();
 
     public GhastListener() {
+        boolean registerPacketTeam = Config.usePacketColliders();
         boolean registerBukkitTeam = Config.useGhastCollisionTeam();
+        if (registerPacketTeam || registerBukkitTeam) {
+            ColliderGhast.ensureCollisionTeamExists();
+        }
         for (Player player : PLUGIN.getServer().getOnlinePlayers()) {
+            if (registerPacketTeam || registerBukkitTeam) {
+                ColliderGhast.ensureCollisionTeamExistsForPlayer(player);
+            }
             if (registerBukkitTeam) {
                 ColliderGhast.addEntityToCollisionTeam(player);
             }
@@ -67,6 +74,9 @@ public class GhastListener implements Listener {
     }
 
     private record BlockCell(int x, int y, int z, Entity fBlock, Location loc) {
+    }
+
+    private record ReadyBlock(MyBlockData blockData, Entity fBlock) {
     }
 
     private record CellKey(int x, int y, int z) {
@@ -216,21 +226,22 @@ public class GhastListener implements Listener {
             return;
         }
 
-        Set<UUID> initialized = INITIALIZED_BLOCKS.get(doorUid);
+        Set<Integer> initialized = INITIALIZED_BLOCKS.get(doorUid);
         if (initialized == null) {
             initTask.cancel();
             INIT_TASKS.remove(doorUid, initTask);
             return;
         }
 
-        List<Entity> newlyReadyFBlocks = new ArrayList<>(doorBlocks.size());
+        List<ReadyBlock> newlyReadyBlocks = new ArrayList<>(doorBlocks.size());
         int totalReadyCount = 0;
-        for (MyBlockData blockData : doorBlocks) {
+        for (int i = 0; i < doorBlocks.size(); i++) {
+            MyBlockData blockData = doorBlocks.get(i);
             Entity fBlock = blockData.getFBlock();
             if (fBlock != null) {
                 totalReadyCount++;
-                if (initialized.add(fBlock.getUniqueId())) {
-                    newlyReadyFBlocks.add(fBlock);
+                if (initialized.add(i)) {
+                    newlyReadyBlocks.add(new ReadyBlock(blockData, fBlock));
                 }
             }
         }
@@ -241,7 +252,7 @@ public class GhastListener implements Listener {
             INIT_TASKS.remove(doorUid, initTask);
         }
 
-        if (newlyReadyFBlocks.isEmpty()) {
+        if (newlyReadyBlocks.isEmpty()) {
             return;
         }
 
@@ -250,10 +261,12 @@ public class GhastListener implements Listener {
         boolean isRotatingDoor = (doorType == DoorType.DRAWBRIDGE || doorType == DoorType.DOOR);
 
         boolean allInCurrentRegion = true;
-        for (Entity fBlock : newlyReadyFBlocks) {
+        List<Entity> newlyReadyFBlocks = new ArrayList<>(newlyReadyBlocks.size());
+        for (ReadyBlock ready : newlyReadyBlocks) {
+            Entity fBlock = ready.fBlock();
+            newlyReadyFBlocks.add(fBlock);
             if (!Bukkit.isOwnedByCurrentRegion(fBlock)) {
                 allInCurrentRegion = false;
-                break;
             }
         }
 
@@ -274,9 +287,11 @@ public class GhastListener implements Listener {
                     doorUid,
                     k -> Collections.synchronizedList(new ArrayList<>(doorBlocks.size()))
             );
-            List<String> teamEntries = Collections.synchronizedList(new ArrayList<>(newlyReadyFBlocks.size()));
+            List<String> teamEntries = Collections.synchronizedList(new ArrayList<>(newlyReadyBlocks.size()));
 
-            for (Entity fBlock : newlyReadyFBlocks) {
+            for (ReadyBlock ready : newlyReadyBlocks) {
+                MyBlockData blockData = ready.blockData();
+                Entity fBlock = ready.fBlock();
                 boolean logThisBlock = (tipBlock != null && fBlock == tipBlock);
                 if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
                     Location blockBottomCenter = toBlockBottomCenter(fBlock.getLocation());
@@ -285,6 +300,8 @@ public class GhastListener implements Listener {
                             blockBottomCenter,
                             unitScale,
                             fBlock,
+                            blockData,
+                            null,
                             null,
                             0.0,
                             new Vector(0, 0, 0),
@@ -306,6 +323,8 @@ public class GhastListener implements Listener {
                                 blockBottomCenter,
                                 unitScale,
                                 fBlock,
+                                blockData,
+                                null,
                                 null,
                                 0.0,
                                 new Vector(0, 0, 0),
@@ -399,7 +418,7 @@ public class GhastListener implements Listener {
             return;
         }
 
-        Map<CellKey, Entity> blockGrid = new HashMap<>(doorBlocks.size());
+        Map<CellKey, MyBlockData> blockGrid = new HashMap<>(doorBlocks.size());
         for (MyBlockData blockData : doorBlocks) {
             Entity fBlock = blockData.getFBlock();
             if (fBlock == null) {
@@ -408,7 +427,7 @@ public class GhastListener implements Listener {
             int bx = (int) Math.floor(blockData.getStartX());
             int by = (int) Math.floor(blockData.getStartY());
             int bz = (int) Math.floor(blockData.getStartZ());
-            blockGrid.put(new CellKey(bx, by, bz), fBlock);
+            blockGrid.put(new CellKey(bx, by, bz), blockData);
         }
 
         if (blockGrid.size() < 2) {
@@ -449,11 +468,16 @@ public class GhastListener implements Listener {
             return;
         }
 
-        for (Map.Entry<CellKey, Entity> entry : blockGrid.entrySet()) {
+        for (Map.Entry<CellKey, MyBlockData> entry : blockGrid.entrySet()) {
             CellKey key = entry.getKey();
-            Entity fBlockA = entry.getValue();
-            Entity fBlockB = blockGrid.get(new CellKey(key.x() + lenDx, key.y() + lenDy, key.z() + lenDz));
-            if (fBlockB == null) {
+            MyBlockData blockDataA = entry.getValue();
+            MyBlockData blockDataB = blockGrid.get(new CellKey(key.x() + lenDx, key.y() + lenDy, key.z() + lenDz));
+            if (blockDataB == null) {
+                continue;
+            }
+            Entity fBlockA = blockDataA.getFBlock();
+            Entity fBlockB = blockDataB.getFBlock();
+            if (fBlockA == null || fBlockB == null) {
                 continue;
             }
 
@@ -480,7 +504,9 @@ public class GhastListener implements Listener {
                         spawnMid,
                         unitScale,
                         fBlockA,
+                        blockDataA,
                         fBlockB,
+                        blockDataB,
                         weight,
                         new Vector(0, 0, 0),
                         false
@@ -598,7 +624,7 @@ public class GhastListener implements Listener {
         }
     }
 
-    private static int countPairs(@NotNull Map<CellKey, Entity> grid, int dx, int dy, int dz) {
+    private static int countPairs(@NotNull Map<CellKey, ?> grid, int dx, int dy, int dz) {
         int count = 0;
         for (CellKey key : grid.keySet()) {
             if (grid.containsKey(new CellKey(key.x() + dx, key.y() + dy, key.z() + dz))) {
@@ -766,10 +792,14 @@ public class GhastListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(@NotNull PlayerJoinEvent event) {
-        if (Config.useGhastCollisionTeam()) {
-            ColliderGhast.addEntityToCollisionTeam(event.getPlayer());
+        Player player = event.getPlayer();
+        if (Config.usePacketColliders() || Config.useGhastCollisionTeam()) {
+            ColliderGhast.ensureCollisionTeamExistsForPlayer(player);
         }
-        PacketColliderGhast.updatePlayerPos(event.getPlayer());
+        if (Config.useGhastCollisionTeam()) {
+            ColliderGhast.addEntityToCollisionTeam(player);
+        }
+        PacketColliderGhast.updatePlayerPos(player);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
