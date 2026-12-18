@@ -226,84 +226,80 @@ public class ShulkerListener implements Listener {
 
         List<ColliderShulker> existingShulkers = COLLIDERS.get(id);
         Map<UUID, ColliderShulker> byBlock = COLLIDERS_BY_BLOCK.get(id);
-        if (existingShulkers != null && byBlock != null) {
-            List<CompletableFuture<Boolean>> moveFutures = new ArrayList<>(doorBlocks.size());
-            for (MyBlockData doorBlock : doorBlocks) {
-                Entity fBlock = doorBlock.getFBlock();
-                if (fBlock == null) {
-                    continue;
-                }
-                ColliderShulker collider = byBlock.get(fBlock.getUniqueId());
-                if (collider == null) {
-                    continue;
-                }
-                if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
-                    moveFutures.add(collider.moveCollider(fBlock.getLocation()));
-                } else {
-                    CompletableFuture<Boolean> moveFuture = new CompletableFuture<>();
-                    fBlock.getScheduler().run(PLUGIN, fTask -> {
-                        if (!fBlock.isValid()) {
-                            moveFuture.complete(false);
-                            return;
-                        }
-                        collider.moveCollider(fBlock.getLocation())
-                                .whenComplete((res, err) -> moveFuture.complete(err == null && Boolean.TRUE.equals(res)));
-                    }, () -> moveFuture.complete(false));
-                    moveFutures.add(moveFuture);
-                }
+        if (existingShulkers == null || byBlock == null) {
+            existingShulkers = COLLIDERS.computeIfAbsent(id, k -> Collections.synchronizedList(new ArrayList<>(doorBlocks.size())));
+            byBlock = COLLIDERS_BY_BLOCK.computeIfAbsent(id, k -> new ConcurrentHashMap<>());
+        }
+
+        List<CompletableFuture<Boolean>> moveFutures = new ArrayList<>(doorBlocks.size());
+        for (MyBlockData doorBlock : doorBlocks) {
+            Entity fBlock = doorBlock.getFBlock();
+            if (fBlock == null) {
+                continue;
             }
-
-            if (!Config.movePlayerWithShulker() && !Config.moveEntityWithShulker()) {
-                return;
-            }
-
-            AtomicLong tickCounter = DOOR_TICKS.get(id);
-            long tickId = tickCounter != null ? tickCounter.incrementAndGet() : 0L;
-
-            CompletableFuture.allOf(moveFutures.toArray(new CompletableFuture[0]))
-                    .thenRun(() -> {
-                        List<ColliderShulker> snapshot;
-                        synchronized (existingShulkers) {
-                            snapshot = new ArrayList<>(existingShulkers);
-                        }
-                        RotationStep rotationStep = computeRotationStep(door, snapshot);
-                        carryStandingEntities(id, snapshot, rotationStep, tickId);
-                    });
-        } else {
-            List<ColliderShulker> shulkers = Collections.synchronizedList(new ArrayList<>(doorBlocks.size()));
-            Map<UUID, ColliderShulker> blockMap = new ConcurrentHashMap<>();
-            COLLIDERS.put(id, shulkers);
-            COLLIDERS_BY_BLOCK.put(id, blockMap);
-
-            for (MyBlockData doorBlock : doorBlocks) {
-                Entity fBlock = doorBlock.getFBlock();
-                if (fBlock == null) {
-                    continue;
-                }
-                UUID blockId = fBlock.getUniqueId();
+            UUID blockId = fBlock.getUniqueId();
+            ColliderShulker collider = byBlock.get(blockId);
+            if (collider == null) {
+                final List<ColliderShulker> targetList = existingShulkers;
+                final Map<UUID, ColliderShulker> targetMap = byBlock;
                 if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
-                    ColliderShulker collider = new ColliderShulker(fBlock.getLocation(), doorType);
-                    blockMap.put(blockId, collider);
-                    shulkers.add(collider);
-                    SchedulerUtil.runOnRegion(PLUGIN, collider.getSpawnLocation(), () -> {
-                        collider.place();
-                        ENTITY_UUIDS.addAll(collider.getUUIDs());
-                    });
+                    ColliderShulker created = new ColliderShulker(fBlock.getLocation(), doorType);
+                    if (targetMap.putIfAbsent(blockId, created) == null) {
+                        targetList.add(created);
+                        SchedulerUtil.runOnRegion(PLUGIN, created.getSpawnLocation(), () -> {
+                            created.place();
+                            ENTITY_UUIDS.addAll(created.getUUIDs());
+                        });
+                    }
                 } else {
                     fBlock.getScheduler().run(PLUGIN, fTask -> {
-                        if (!fBlock.isValid()) {
+                        if (!fBlock.isValid() || !COLLIDERS.containsKey(id)) {
                             return;
                         }
-                        ColliderShulker collider = new ColliderShulker(fBlock.getLocation(), doorType);
-                        blockMap.put(blockId, collider);
-                        shulkers.add(collider);
-                        collider.place();
-                        ENTITY_UUIDS.addAll(collider.getUUIDs());
+                        ColliderShulker created = new ColliderShulker(fBlock.getLocation(), doorType);
+                        if (targetMap.putIfAbsent(blockId, created) == null) {
+                            targetList.add(created);
+                            created.place();
+                            ENTITY_UUIDS.addAll(created.getUUIDs());
+                        }
                     }, null);
                 }
+                continue;
+            }
+            if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
+                moveFutures.add(collider.moveCollider(fBlock.getLocation()));
+            } else {
+                CompletableFuture<Boolean> moveFuture = new CompletableFuture<>();
+                fBlock.getScheduler().run(PLUGIN, fTask -> {
+                    if (!fBlock.isValid()) {
+                        moveFuture.complete(false);
+                        return;
+                    }
+                    collider.moveCollider(fBlock.getLocation())
+                            .whenComplete((res, err) -> moveFuture.complete(err == null && Boolean.TRUE.equals(res)));
+                }, () -> moveFuture.complete(false));
+                moveFutures.add(moveFuture);
             }
         }
-    }
+
+        if ((!Config.movePlayerWithShulker() && !Config.moveEntityWithShulker()) || moveFutures.isEmpty()) {
+            return;
+        }
+
+        AtomicLong tickCounter = DOOR_TICKS.get(id);
+        long tickId = tickCounter != null ? tickCounter.incrementAndGet() : 0L;
+
+        final List<ColliderShulker> listForCarry = existingShulkers;
+        CompletableFuture.allOf(moveFutures.toArray(new CompletableFuture[0]))
+                .thenRun(() -> {
+                    List<ColliderShulker> snapshot;
+                    synchronized (listForCarry) {
+                        snapshot = new ArrayList<>(listForCarry);
+                    }
+                    RotationStep rotationStep = computeRotationStep(door, snapshot);
+                    carryStandingEntities(id, snapshot, rotationStep, tickId);
+                });
+        }
 
     private void updatePacketShulkers(
             long id,
@@ -311,65 +307,57 @@ public class ShulkerListener implements Listener {
             @NotNull DoorType doorType,
             @NotNull List<MyBlockData> doorBlocks
     ) {
-        List<PacketColliderShulker> existing = PACKET_COLLIDERS.get(id);
-        Map<UUID, PacketColliderShulker> byBlock = PACKET_BY_BLOCK.get(id);
-        if (existing != null && byBlock != null) {
-            for (MyBlockData doorBlock : doorBlocks) {
-                Entity fBlock = doorBlock.getFBlock();
-                if (fBlock == null) {
-                    continue;
-                }
-                PacketColliderShulker ps = byBlock.get(fBlock.getUniqueId());
-                if (ps == null) {
-                    continue;
-                }
-                if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
-                    ps.moveTo(fBlock.getLocation());
-                } else {
-                    fBlock.getScheduler().run(PLUGIN, t -> {
-                        if (fBlock.isValid()) {
-                            ps.moveTo(fBlock.getLocation());
-                        }
-                    }, null);
-                }
-            }
+        List<PacketColliderShulker> existing = PACKET_COLLIDERS.computeIfAbsent(
+                id,
+                k -> Collections.synchronizedList(new ArrayList<>(doorBlocks.size()))
+        );
+        Map<UUID, PacketColliderShulker> byBlock = PACKET_BY_BLOCK.computeIfAbsent(id, k -> new ConcurrentHashMap<>());
 
-            List<PacketColliderShulker> snapshot;
-            synchronized (existing) {
-                snapshot = new ArrayList<>(existing);
+        for (MyBlockData doorBlock : doorBlocks) {
+            Entity fBlock = doorBlock.getFBlock();
+            if (fBlock == null) {
+                continue;
             }
-            DoorPlayerPhysics.RotationStep step = computePacketRotationStep(door, snapshot);
-            DoorPlayerPhysics.setRotationStep(id, step);
-        } else {
-            List<PacketColliderShulker> packetList = Collections.synchronizedList(new ArrayList<>(doorBlocks.size()));
-            Map<UUID, PacketColliderShulker> blockMap = new ConcurrentHashMap<>();
-            PACKET_COLLIDERS.put(id, packetList);
-            PACKET_BY_BLOCK.put(id, blockMap);
-
-            for (MyBlockData doorBlock : doorBlocks) {
-                Entity fBlock = doorBlock.getFBlock();
-                if (fBlock == null) {
-                    continue;
-                }
-                UUID blockId = fBlock.getUniqueId();
+            UUID blockId = fBlock.getUniqueId();
+            PacketColliderShulker ps = byBlock.get(blockId);
+            if (ps == null) {
                 if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
-                    PacketColliderShulker ps = new PacketColliderShulker(id, fBlock.getLocation(), doorType);
-                    blockMap.put(blockId, ps);
-                    packetList.add(ps);
-                    ps.place();
+                    PacketColliderShulker created = new PacketColliderShulker(id, fBlock.getLocation(), doorType);
+                    if (byBlock.putIfAbsent(blockId, created) == null) {
+                        existing.add(created);
+                        created.place();
+                    }
                 } else {
                     fBlock.getScheduler().run(PLUGIN, t -> {
                         if (!fBlock.isValid() || !PACKET_COLLIDERS.containsKey(id)) {
                             return;
                         }
-                        PacketColliderShulker ps = new PacketColliderShulker(id, fBlock.getLocation(), doorType);
-                        blockMap.put(blockId, ps);
-                        packetList.add(ps);
-                        ps.place();
+                        PacketColliderShulker created = new PacketColliderShulker(id, fBlock.getLocation(), doorType);
+                        if (byBlock.putIfAbsent(blockId, created) == null) {
+                            existing.add(created);
+                            created.place();
+                        }
                     }, null);
                 }
+                continue;
+            }
+            if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
+                ps.moveTo(fBlock.getLocation());
+            } else {
+                fBlock.getScheduler().run(PLUGIN, t -> {
+                    if (fBlock.isValid()) {
+                        ps.moveTo(fBlock.getLocation());
+                    }
+                }, null);
             }
         }
+
+        List<PacketColliderShulker> snapshot;
+        synchronized (existing) {
+            snapshot = new ArrayList<>(existing);
+        }
+        DoorPlayerPhysics.RotationStep step = computePacketRotationStep(door, snapshot);
+        DoorPlayerPhysics.setRotationStep(id, step);
     }
 
     private @Nullable DoorPlayerPhysics.RotationStep computePacketRotationStep(

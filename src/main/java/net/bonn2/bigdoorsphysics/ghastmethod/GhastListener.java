@@ -51,12 +51,15 @@ public class GhastListener implements Listener {
     private final Map<Long, List<ColliderGhast>> COLLIDERS = new ConcurrentHashMap<>();
     private final Map<Long, List<PacketColliderGhast>> PACKET_COLLIDERS = new ConcurrentHashMap<>();
     private final Map<Long, ScheduledTask> INIT_TASKS = new ConcurrentHashMap<>();
+    private final Map<Long, Set<UUID>> INITIALIZED_BLOCKS = new ConcurrentHashMap<>();
+    private final Set<Long> SUBDIVISIONS_ADDED = ConcurrentHashMap.newKeySet();
+    private final Map<Long, Boolean> CLOSING_DRAWBRIDGES = new ConcurrentHashMap<>();
     private final Set<Long> ACTIVE_DOORS = ConcurrentHashMap.newKeySet();
 
     public GhastListener() {
-        boolean registerTeam = Config.useGhastCollisionTeam() || Config.usePacketColliders();
+        boolean registerBukkitTeam = Config.useGhastCollisionTeam();
         for (Player player : PLUGIN.getServer().getOnlinePlayers()) {
-            if (registerTeam) {
+            if (registerBukkitTeam) {
                 ColliderGhast.addEntityToCollisionTeam(player);
             }
             SchedulerUtil.runOnEntity(PLUGIN, player, () -> PacketColliderGhast.updatePlayerPos(player));
@@ -97,6 +100,9 @@ public class GhastListener implements Listener {
         );
 
         ACTIVE_DOORS.add(doorUid);
+        CLOSING_DRAWBRIDGES.put(doorUid, isClosingDrawbridge);
+        INITIALIZED_BLOCKS.put(doorUid, ConcurrentHashMap.newKeySet());
+        SUBDIVISIONS_ADDED.remove(doorUid);
         ScheduledTask existingInit = INIT_TASKS.remove(doorUid);
         if (existingInit != null) {
             existingInit.cancel();
@@ -125,6 +131,9 @@ public class GhastListener implements Listener {
 
         long doorUid = door.getDoorUID();
         ACTIVE_DOORS.remove(doorUid);
+        INITIALIZED_BLOCKS.remove(doorUid);
+        SUBDIVISIONS_ADDED.remove(doorUid);
+        boolean isClosingDrawbridge = Boolean.TRUE.equals(CLOSING_DRAWBRIDGES.remove(doorUid));
         ScheduledTask initTask = INIT_TASKS.remove(doorUid);
         if (initTask != null) {
             initTask.cancel();
@@ -138,18 +147,34 @@ public class GhastListener implements Listener {
             synchronized (packetColliders) {
                 snapshot = new ArrayList<>(packetColliders);
             }
-            List<String> teamEntries = new ArrayList<>(snapshot.size());
-            for (PacketColliderGhast pc : snapshot) {
-                teamEntries.add(pc.getTeamEntry());
-            }
-            SchedulerUtil.runRegionDelayed(PLUGIN, door.getMinimum(), () -> {
-                net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics.resolveEndingClippingForDoor(door);
+            if (isClosingDrawbridge || Config.ghastDelayedRemoval()) {
+                SchedulerUtil.runRegionDelayed(PLUGIN, door.getMinimum(), () -> {
+                    net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics.resolveEndingClippingForDoor(door);
+                    net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics.unregisterDoor(doorUid);
+                    for (PacketColliderGhast pc : snapshot) {
+                        pc.stopAndDestroy();
+                    }
+                    if (Config.useGhastCollisionTeam()) {
+                        List<String> teamEntries = new ArrayList<>(snapshot.size());
+                        for (PacketColliderGhast pc : snapshot) {
+                            teamEntries.add(pc.getTeamEntry());
+                        }
+                        ColliderGhast.removeEntriesFromCollisionTeam(teamEntries, false);
+                    }
+                }, 2L);
+            } else {
                 net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics.unregisterDoor(doorUid);
                 for (PacketColliderGhast pc : snapshot) {
                     pc.stopAndDestroy();
                 }
-                ColliderGhast.removeEntriesFromCollisionTeam(teamEntries, true);
-            }, 2L);
+                if (Config.useGhastCollisionTeam()) {
+                    List<String> teamEntries = new ArrayList<>(snapshot.size());
+                    for (PacketColliderGhast pc : snapshot) {
+                        teamEntries.add(pc.getTeamEntry());
+                    }
+                    ColliderGhast.removeEntriesFromCollisionTeam(teamEntries, false);
+                }
+            }
         } else {
             net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics.unregisterDoor(doorUid);
         }
@@ -191,35 +216,49 @@ public class GhastListener implements Listener {
             return;
         }
 
-        List<Entity> readyFBlocks = new ArrayList<>(doorBlocks.size());
-        for (MyBlockData blockData : doorBlocks) {
-            Entity fBlock = blockData.getFBlock();
-            if (fBlock != null) {
-                readyFBlocks.add(fBlock);
-            }
-        }
-
-        if (readyFBlocks.isEmpty()) {
+        Set<UUID> initialized = INITIALIZED_BLOCKS.get(doorUid);
+        if (initialized == null) {
+            initTask.cancel();
+            INIT_TASKS.remove(doorUid, initTask);
             return;
         }
 
-        initTask.cancel();
-        INIT_TASKS.remove(doorUid, initTask);
+        List<Entity> newlyReadyFBlocks = new ArrayList<>(doorBlocks.size());
+        int totalReadyCount = 0;
+        for (MyBlockData blockData : doorBlocks) {
+            Entity fBlock = blockData.getFBlock();
+            if (fBlock != null) {
+                totalReadyCount++;
+                if (initialized.add(fBlock.getUniqueId())) {
+                    newlyReadyFBlocks.add(fBlock);
+                }
+            }
+        }
+
+        boolean allBlocksReady = totalReadyCount >= doorBlocks.size();
+        if (allBlocksReady) {
+            initTask.cancel();
+            INIT_TASKS.remove(doorUid, initTask);
+        }
+
+        if (newlyReadyFBlocks.isEmpty()) {
+            return;
+        }
 
         Door door = mover.getDoor();
         DoorType doorType = door.getType();
         boolean isRotatingDoor = (doorType == DoorType.DRAWBRIDGE || doorType == DoorType.DOOR);
 
         boolean allInCurrentRegion = true;
-        for (Entity fBlock : readyFBlocks) {
+        for (Entity fBlock : newlyReadyFBlocks) {
             if (!Bukkit.isOwnedByCurrentRegion(fBlock)) {
                 allInCurrentRegion = false;
                 break;
             }
         }
 
-        if (!Config.usePacketColliders() && !isRotatingDoor && Config.mergeGhastBoxes() && allInCurrentRegion) {
-            List<ColliderGhast> merged = buildMergedColliders(readyFBlocks);
+        if (!Config.usePacketColliders() && !isRotatingDoor && Config.mergeGhastBoxes() && allInCurrentRegion && allBlocksReady && !COLLIDERS.containsKey(doorUid)) {
+            List<ColliderGhast> merged = buildMergedColliders(newlyReadyFBlocks);
             COLLIDERS.put(doorUid, merged);
             for (ColliderGhast collider : merged) {
                 SchedulerUtil.runOnRegion(PLUGIN, collider.getSpawnLocation(), collider::spawnAndStart);
@@ -227,15 +266,17 @@ public class GhastListener implements Listener {
             return;
         }
 
-        Entity tipBlock = isDrawbridgeClose ? selectFurthestBlock(readyFBlocks, door.getEngine()) : null;
+        Entity tipBlock = isDrawbridgeClose ? selectFurthestBlock(newlyReadyFBlocks, door.getEngine()) : null;
         double unitScale = Config.ghastScale();
 
         if (Config.usePacketColliders()) {
-            List<PacketColliderGhast> packetList = Collections.synchronizedList(new ArrayList<>(readyFBlocks.size()));
-            PACKET_COLLIDERS.put(doorUid, packetList);
-            List<String> teamEntries = Collections.synchronizedList(new ArrayList<>(readyFBlocks.size()));
+            List<PacketColliderGhast> packetList = PACKET_COLLIDERS.computeIfAbsent(
+                    doorUid,
+                    k -> Collections.synchronizedList(new ArrayList<>(doorBlocks.size()))
+            );
+            List<String> teamEntries = Collections.synchronizedList(new ArrayList<>(newlyReadyFBlocks.size()));
 
-            for (Entity fBlock : readyFBlocks) {
+            for (Entity fBlock : newlyReadyFBlocks) {
                 boolean logThisBlock = (tipBlock != null && fBlock == tipBlock);
                 if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
                     Location blockBottomCenter = toBlockBottomCenter(fBlock.getLocation());
@@ -250,7 +291,9 @@ public class GhastListener implements Listener {
                             logThisBlock
                     );
                     packetList.add(pc);
-                    teamEntries.add(pc.getTeamEntry());
+                    if (Config.useGhastCollisionTeam()) {
+                        teamEntries.add(pc.getTeamEntry());
+                    }
                     pc.start();
                 } else {
                     fBlock.getScheduler().run(PLUGIN, task -> {
@@ -269,30 +312,37 @@ public class GhastListener implements Listener {
                                 logThisBlock
                         );
                         packetList.add(pc);
-                        teamEntries.add(pc.getTeamEntry());
-                        ColliderGhast.addEntriesToCollisionTeam(List.of(pc.getTeamEntry()), true);
+                        if (Config.useGhastCollisionTeam()) {
+                            ColliderGhast.addEntriesToCollisionTeam(List.of(pc.getTeamEntry()), false);
+                        }
                         pc.start();
                     }, null);
                 }
             }
 
-            if (doorType == DoorType.DRAWBRIDGE && Config.ghastDrawbridgeSubdivisions() > 1) {
+            if (allBlocksReady
+                    && doorType == DoorType.DRAWBRIDGE
+                    && Config.ghastDrawbridgeSubdivisions() > 1
+                    && SUBDIVISIONS_ADDED.add(doorUid)) {
                 addPacketDrawbridgeSubdivisions(doorUid, door, doorBlocks, unitScale, packetList, teamEntries);
             }
 
-            synchronized (teamEntries) {
-                if (!teamEntries.isEmpty()) {
-                    ColliderGhast.addEntriesToCollisionTeam(teamEntries, true);
+            if (Config.useGhastCollisionTeam()) {
+                synchronized (teamEntries) {
+                    if (!teamEntries.isEmpty()) {
+                        ColliderGhast.addEntriesToCollisionTeam(teamEntries, false);
+                    }
                 }
             }
             return;
         }
 
-        List<ColliderGhast> unitColliders = new ArrayList<>(readyFBlocks.size());
-        List<ColliderGhast> syncedList = Collections.synchronizedList(unitColliders);
-        COLLIDERS.put(doorUid, syncedList);
+        List<ColliderGhast> syncedList = COLLIDERS.computeIfAbsent(
+                doorUid,
+                k -> Collections.synchronizedList(new ArrayList<>(doorBlocks.size()))
+        );
 
-        for (Entity fBlock : readyFBlocks) {
+        for (Entity fBlock : newlyReadyFBlocks) {
             boolean logThisBlock = (tipBlock != null && fBlock == tipBlock);
             if (Bukkit.isOwnedByCurrentRegion(fBlock)) {
                 Location blockBottomCenter = toBlockBottomCenter(fBlock.getLocation());
@@ -324,7 +374,10 @@ public class GhastListener implements Listener {
             }
         }
 
-        if (doorType == DoorType.DRAWBRIDGE && Config.ghastDrawbridgeSubdivisions() > 1) {
+        if (allBlocksReady
+                && doorType == DoorType.DRAWBRIDGE
+                && Config.ghastDrawbridgeSubdivisions() > 1
+                && SUBDIVISIONS_ADDED.add(doorUid)) {
             addDrawbridgeSubdivisions(door, doorBlocks, unitScale, syncedList);
         }
     }
@@ -713,7 +766,7 @@ public class GhastListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(@NotNull PlayerJoinEvent event) {
-        if (Config.useGhastCollisionTeam() || Config.usePacketColliders()) {
+        if (Config.useGhastCollisionTeam()) {
             ColliderGhast.addEntityToCollisionTeam(event.getPlayer());
         }
         PacketColliderGhast.updatePlayerPos(event.getPlayer());
@@ -721,7 +774,7 @@ public class GhastListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerMove(@NotNull PlayerMoveEvent event) {
-        if (!PACKET_COLLIDERS.isEmpty() && (event.hasChangedBlock() || event.getFrom().distanceSquared(event.getTo()) > 0.25)) {
+        if ((event.hasChangedBlock() || event.getFrom().distanceSquared(event.getTo()) > 0.25)) {
             PacketColliderGhast.updatePlayerPos(event.getPlayer().getUniqueId(), event.getTo());
         }
     }
@@ -738,11 +791,16 @@ public class GhastListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(@NotNull PlayerQuitEvent event) {
-        PacketColliderGhast.removePlayerPos(event.getPlayer().getUniqueId());
+        UUID uuid = event.getPlayer().getUniqueId();
+        PacketColliderGhast.removePlayerPos(uuid);
+        PacketColliderGhast.clearPlayerTeamState(uuid);
     }
 
     public void shutdown() {
         ACTIVE_DOORS.clear();
+        INITIALIZED_BLOCKS.clear();
+        SUBDIVISIONS_ADDED.clear();
+        CLOSING_DRAWBRIDGES.clear();
         for (ScheduledTask task : INIT_TASKS.values()) {
             task.cancel();
         }
@@ -755,13 +813,18 @@ public class GhastListener implements Listener {
             }
             List<String> entries = new ArrayList<>(snapshot.size());
             for (PacketColliderGhast pc : snapshot) {
-                entries.add(pc.getTeamEntry());
+                if (Config.useGhastCollisionTeam()) {
+                    entries.add(pc.getTeamEntry());
+                }
                 pc.stopAndDestroy();
             }
-            ColliderGhast.removeEntriesFromCollisionTeam(entries, true);
+            if (!entries.isEmpty()) {
+                ColliderGhast.removeEntriesFromCollisionTeam(entries, false);
+            }
         }
         PACKET_COLLIDERS.clear();
         PacketColliderGhast.clearPlayerPositions();
+        PacketColliderGhast.clearAllPlayerTeamStates();
 
         for (List<ColliderGhast> colliders : COLLIDERS.values()) {
             List<ColliderGhast> snapshot;

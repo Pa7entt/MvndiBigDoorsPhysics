@@ -18,6 +18,7 @@ public class Config {
 
     static final File configFile = new File(PLUGIN.getDataFolder(), "config.yml");
 
+    static volatile int configVersion = 2;
     static final Map<DoorType, CollisionMethod> collisionMethod = new ConcurrentHashMap<>(4);
     static volatile double ghastScale = 0.25;
     static volatile int ghastDrawbridgeSubdivisions = 2;
@@ -37,7 +38,7 @@ public class Config {
     static volatile boolean moveEntityWithShulker = true;
     static volatile boolean correctEndingClipping = true;
     static volatile boolean cullDistantShulkers = true;
-    static volatile int shulkerCullDistance = 4;
+    static volatile int shulkerCullDistance = 24;
     static volatile int drawbridgeShulkerCullDistance = 24;
     static volatile boolean spawnShulkersOnDoor = PLUGIN.getServer().getPluginManager().isPluginEnabled("packetevents");
     static volatile double playerSunkenIntoShulkerYExtra = 0.05;
@@ -48,7 +49,7 @@ public class Config {
     static final String collisionMethodComment =
             "# How the plugin should create the colliders\n" +
             "# Valid options: HAPPY_GHAST, SHULKER, BARRIER, NONE\n" +
-            "# HAPPY_GHAST is the default on 1.21.6+; SHULKER and BARRIER remain available as fallbacks\n" +
+            "# HAPPY_GHAST is the default for drawbridges on 1.21.6+; SHULKER is the default for swinging doors, portcullises, and sliding doors\n" +
             "# Any invalid selection will be set to the default for your version\n";
 
     static final String ghastScaleComment =
@@ -183,25 +184,37 @@ public class Config {
         }
 
         boolean needToUpgrade = false;
+        int loadedConfigVersion = config.getInt("config-version", 1);
+        if (!config.contains("config-version") || loadedConfigVersion < 2) {
+            needToUpgrade = true;
+        }
+        configVersion = 2;
 
         if (config.isConfigurationSection("method")) {
-            collisionMethod.put(DoorType.DOOR, CollisionMethod.safeValueOf(config.getString("method.door", CollisionMethod.getDefaultValue().name())));
-            collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.safeValueOf(config.getString("method.drawbridge", CollisionMethod.getDefaultValue().name())));
-            collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.safeValueOf(config.getString("method.portcullis", CollisionMethod.getDefaultValue().name())));
-            collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.safeValueOf(config.getString("method.sliding", CollisionMethod.getDefaultValue().name())));
+            collisionMethod.put(DoorType.DOOR, CollisionMethod.safeValueOf(config.getString("method.door"), CollisionMethod.getDefaultValue(DoorType.DOOR)));
+            collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.safeValueOf(config.getString("method.drawbridge"), CollisionMethod.getDefaultValue(DoorType.DRAWBRIDGE)));
+            collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.safeValueOf(config.getString("method.portcullis"), CollisionMethod.getDefaultValue(DoorType.PORTCULLIS)));
+            collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.safeValueOf(config.getString("method.sliding"), CollisionMethod.getDefaultValue(DoorType.SLIDINGDOOR)));
+            if (loadedConfigVersion < 2) {
+                for (DoorType dt : new DoorType[]{DoorType.DOOR, DoorType.PORTCULLIS, DoorType.SLIDINGDOOR}) {
+                    if (collisionMethod.get(dt) == CollisionMethod.HAPPY_GHAST) {
+                        collisionMethod.put(dt, CollisionMethod.getDefaultValue(dt));
+                    }
+                }
+            }
         } else if (config.contains("method") && config.isString("method")) {
             CollisionMethod parsed = CollisionMethod.safeValueOf(config.getString("method"));
-            collisionMethod.put(DoorType.DOOR, parsed);
+            collisionMethod.put(DoorType.DOOR, loadedConfigVersion < 2 && parsed == CollisionMethod.HAPPY_GHAST ? CollisionMethod.getDefaultValue(DoorType.DOOR) : parsed);
             collisionMethod.put(DoorType.DRAWBRIDGE, parsed);
-            collisionMethod.put(DoorType.PORTCULLIS, parsed);
-            collisionMethod.put(DoorType.SLIDINGDOOR, parsed);
+            collisionMethod.put(DoorType.PORTCULLIS, loadedConfigVersion < 2 && parsed == CollisionMethod.HAPPY_GHAST ? CollisionMethod.getDefaultValue(DoorType.PORTCULLIS) : parsed);
+            collisionMethod.put(DoorType.SLIDINGDOOR, loadedConfigVersion < 2 && parsed == CollisionMethod.HAPPY_GHAST ? CollisionMethod.getDefaultValue(DoorType.SLIDINGDOOR) : parsed);
             needToUpgrade = true;
         } else {
             warnMissing("method");
-            collisionMethod.put(DoorType.DOOR, CollisionMethod.getDefaultValue());
-            collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.getDefaultValue());
-            collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.getDefaultValue());
-            collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.getDefaultValue());
+            collisionMethod.put(DoorType.DOOR, CollisionMethod.getDefaultValue(DoorType.DOOR));
+            collisionMethod.put(DoorType.DRAWBRIDGE, CollisionMethod.getDefaultValue(DoorType.DRAWBRIDGE));
+            collisionMethod.put(DoorType.PORTCULLIS, CollisionMethod.getDefaultValue(DoorType.PORTCULLIS));
+            collisionMethod.put(DoorType.SLIDINGDOOR, CollisionMethod.getDefaultValue(DoorType.SLIDINGDOOR));
             needToUpgrade = true;
         }
 
@@ -332,7 +345,8 @@ public class Config {
         }
 
         if (config.contains("shulker-cull-distance")) {
-            shulkerCullDistance = config.getInt("shulker-cull-distance");
+            int loadedCull = config.getInt("shulker-cull-distance");
+            shulkerCullDistance = (loadedConfigVersion < 2 && loadedCull == 4) ? 24 : loadedCull;
         } else {
             warnMissing("shulker-cull-distance");
             needToUpgrade = true;
@@ -402,12 +416,13 @@ public class Config {
     private static void write() {
         try (FileOutputStream output = new FileOutputStream(configFile, false)) {
             String builder =
+                    "config-version: " + configVersion + "\n\n" +
                     collisionMethodComment +
                     "method:" +
-                    "\n  door: " + collisionMethod.getOrDefault(DoorType.DOOR, CollisionMethod.getDefaultValue()) +
-                    "\n  drawbridge: " + collisionMethod.getOrDefault(DoorType.DRAWBRIDGE, CollisionMethod.getDefaultValue()) +
-                    "\n  portcullis: " + collisionMethod.getOrDefault(DoorType.PORTCULLIS, CollisionMethod.getDefaultValue()) +
-                    "\n  sliding: " + collisionMethod.getOrDefault(DoorType.SLIDINGDOOR, CollisionMethod.getDefaultValue()) +
+                    "\n  door: " + collisionMethod.getOrDefault(DoorType.DOOR, CollisionMethod.getDefaultValue(DoorType.DOOR)) +
+                    "\n  drawbridge: " + collisionMethod.getOrDefault(DoorType.DRAWBRIDGE, CollisionMethod.getDefaultValue(DoorType.DRAWBRIDGE)) +
+                    "\n  portcullis: " + collisionMethod.getOrDefault(DoorType.PORTCULLIS, CollisionMethod.getDefaultValue(DoorType.PORTCULLIS)) +
+                    "\n  sliding: " + collisionMethod.getOrDefault(DoorType.SLIDINGDOOR, CollisionMethod.getDefaultValue(DoorType.SLIDINGDOOR)) +
                     "\n\n" +
                     ghastScaleComment +
                     "ghast-scale: " + ghastScale +

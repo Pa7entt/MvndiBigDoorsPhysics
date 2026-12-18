@@ -11,9 +11,12 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDe
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityPositionSync;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerTeams;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUpdateAttributes;
 import io.github.retrooper.packetevents.util.SpigotReflectionUtil;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.bonn2.bigdoorsphysics.util.Config;
 import net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics;
 import org.bukkit.Bukkit;
@@ -41,11 +44,13 @@ public class PacketColliderGhast {
     private static final double VIEW_DISTANCE_SQ = 64.0 * 64.0;
     private static final double CULL_DISTANCE_SQ = 72.0 * 72.0;
     private static final double MAX_LEAD_DELTA_SQ = 4.0;
+    private static final String PACKET_TEAM_NAME = "bdp_pkt_nocollide";
 
     public record PlayerPos(String worldName, double x, double y, double z) {
     }
 
     private static final Map<UUID, PlayerPos> PLAYER_POSITIONS = new ConcurrentHashMap<>();
+    private static final Set<UUID> TEAM_INITIALIZED_PLAYERS = ConcurrentHashMap.newKeySet();
 
     private final long doorUid;
     private final Location spawnLocation;
@@ -119,6 +124,43 @@ public class PacketColliderGhast {
 
     public static void clearPlayerPositions() {
         PLAYER_POSITIONS.clear();
+    }
+
+    public static void clearPlayerTeamState(@NotNull UUID uuid) {
+        TEAM_INITIALIZED_PLAYERS.remove(uuid);
+    }
+
+    public static void clearAllPlayerTeamStates() {
+        TEAM_INITIALIZED_PLAYERS.clear();
+    }
+
+    private static @NotNull String getActiveTeamName() {
+        return Config.useGhastCollisionTeam() ? ColliderGhast.COLLISION_TEAM_NAME : PACKET_TEAM_NAME;
+    }
+
+    private static void ensurePacketTeamForPlayer(@NotNull Player player) {
+        if (Config.useGhastCollisionTeam()) {
+            return;
+        }
+        if (!TEAM_INITIALIZED_PLAYERS.add(player.getUniqueId())) {
+            return;
+        }
+        WrapperPlayServerTeams.ScoreBoardTeamInfo info = new WrapperPlayServerTeams.ScoreBoardTeamInfo(
+                Component.empty(),
+                Component.empty(),
+                Component.empty(),
+                WrapperPlayServerTeams.NameTagVisibility.NEVER,
+                WrapperPlayServerTeams.CollisionRule.NEVER,
+                NamedTextColor.WHITE,
+                WrapperPlayServerTeams.OptionData.NONE
+        );
+        WrapperPlayServerTeams createTeam = new WrapperPlayServerTeams(
+                PACKET_TEAM_NAME,
+                WrapperPlayServerTeams.TeamMode.CREATE,
+                Optional.of(info),
+                Collections.emptyList()
+        );
+        PacketEvents.getAPI().getPlayerManager().sendPacketSilently(player, createTeam);
     }
 
     public int getEntityId() {
@@ -257,7 +299,9 @@ public class PacketColliderGhast {
                 )
         );
 
-        double lead = Config.ghastLeadPrediction() ? Math.max(1.0, Config.packetColliderLead()) : Config.packetColliderLead();
+        double lead = (Config.ghastLeadPrediction() || delta.getY() > 0.0005)
+                ? Config.packetColliderLead()
+                : 0.0;
         double sendX = baseX + delta.getX() * lead;
         double sendY = baseY + delta.getY() * lead;
         double sendZ = baseZ + delta.getZ() * lead;
@@ -328,6 +372,13 @@ public class PacketColliderGhast {
 
     private void sendSpawnPackets(@NotNull Player player, @NotNull Vector3d pos) {
         var pm = PacketEvents.getAPI().getPlayerManager();
+        ensurePacketTeamForPlayer(player);
+        WrapperPlayServerTeams addTeam = new WrapperPlayServerTeams(
+                getActiveTeamName(),
+                WrapperPlayServerTeams.TeamMode.ADD_ENTITIES,
+                Optional.empty(),
+                List.of(entityUuid.toString())
+        );
         WrapperPlayServerSpawnEntity spawn = new WrapperPlayServerSpawnEntity(
                 entityId,
                 Optional.of(entityUuid),
@@ -353,16 +404,21 @@ public class PacketColliderGhast {
                         Collections.emptyList()
                 ))
         );
+        pm.sendPacketSilently(player, addTeam);
         pm.sendPacketSilently(player, spawn);
         pm.sendPacketSilently(player, metaPacket);
         pm.sendPacketSilently(player, scalePacket);
     }
 
     private void sendDestroy(@NotNull Player player) {
-        PacketEvents.getAPI().getPlayerManager().sendPacketSilently(
-                player,
-                new WrapperPlayServerDestroyEntities(entityId)
-        );
+        var pm = PacketEvents.getAPI().getPlayerManager();
+        pm.sendPacketSilently(player, new WrapperPlayServerDestroyEntities(entityId));
+        pm.sendPacketSilently(player, new WrapperPlayServerTeams(
+                getActiveTeamName(),
+                WrapperPlayServerTeams.TeamMode.REMOVE_ENTITIES,
+                Optional.empty(),
+                List.of(entityUuid.toString())
+        ));
     }
 
     private static double distSq(@NotNull Vector3d a, @NotNull Vector3d b) {
@@ -379,10 +435,18 @@ public class PacketColliderGhast {
             task.cancel();
         }
         WrapperPlayServerDestroyEntities destroy = new WrapperPlayServerDestroyEntities(entityId);
+        WrapperPlayServerTeams removeTeam = new WrapperPlayServerTeams(
+                getActiveTeamName(),
+                WrapperPlayServerTeams.TeamMode.REMOVE_ENTITIES,
+                Optional.empty(),
+                List.of(entityUuid.toString())
+        );
+        var pm = PacketEvents.getAPI().getPlayerManager();
         for (UUID viewerId : viewers) {
             Player viewer = Bukkit.getPlayer(viewerId);
             if (viewer != null && viewer.isOnline()) {
-                PacketEvents.getAPI().getPlayerManager().sendPacketSilently(viewer, destroy);
+                pm.sendPacketSilently(viewer, destroy);
+                pm.sendPacketSilently(viewer, removeTeam);
             }
         }
         viewers.clear();

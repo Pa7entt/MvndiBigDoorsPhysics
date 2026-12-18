@@ -1,6 +1,7 @@
 package net.bonn2.bigdoorsphysics.util;
 
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import net.bonn2.bigdoorsphysics.ghastmethod.PacketColliderGhast;
 import nl.pim16aap2.bigDoors.Door;
 import nl.pim16aap2.bigDoors.reflection.BukkitReflectionUtil;
 import nl.pim16aap2.bigDoors.util.DoorDirection;
@@ -14,9 +15,11 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.util.Vector;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -253,6 +256,7 @@ public class DoorPlayerPhysics implements Listener {
         if (world == null) {
             return;
         }
+        PacketColliderGhast.updatePlayerPos(uuid, playerLoc);
         String worldName = world.getName();
         double px = playerLoc.getX();
         double py = playerLoc.getY();
@@ -267,6 +271,10 @@ public class DoorPlayerPhysics implements Listener {
 
         ActiveColliderBox bestRisingGhastBox = null;
         double bestRisingGhastTopY = -Double.MAX_VALUE;
+
+        double bestPushX = 0.0;
+        double bestPushZ = 0.0;
+        double bestPushDistSq = 0.0;
 
         for (DoorPhysicsState door : ACTIVE_DOORS.values()) {
             if (!door.worldName.equals(worldName)) {
@@ -311,6 +319,39 @@ public class DoorPlayerPhysics implements Listener {
                             bestShulkerTopY = box.maxY();
                             bestShulkerBox = box;
                             bestShulkerDoor = door;
+                        }
+                    } else if (py < box.maxY() - 0.12
+                            && (py + 1.75) > box.minY() + 0.05
+                            && ((box.dx() * box.dx()) + (box.dz() * box.dz())) > 0.000025) {
+                        double pMinX = px - 0.28;
+                        double pMaxX = px + 0.28;
+                        double pMinZ = pz - 0.28;
+                        double pMaxZ = pz + 0.28;
+                        if (pMaxX > box.minX() + 0.02 && pMinX < box.maxX() - 0.02
+                                && pMaxZ > box.minZ() + 0.02 && pMinZ < box.maxZ() - 0.02) {
+                            double pushNegX = box.minX() - pMaxX - 0.02;
+                            double pushPosX = box.maxX() - pMinX + 0.02;
+                            double pushNegZ = box.minZ() - pMaxZ - 0.02;
+                            double pushPosZ = box.maxZ() - pMinZ + 0.02;
+                            double candX = Math.abs(pushNegX) < Math.abs(pushPosX) ? pushNegX : pushPosX;
+                            double candZ = Math.abs(pushNegZ) < Math.abs(pushPosZ) ? pushNegZ : pushPosZ;
+                            double stepX = 0.0;
+                            double stepZ = 0.0;
+                            if (Math.abs(box.dx()) > 1e-4 && Math.signum(candX) == Math.signum(box.dx()) && Math.abs(candX) <= 0.65) {
+                                stepX = candX;
+                            } else if (Math.abs(box.dz()) > 1e-4 && Math.signum(candZ) == Math.signum(box.dz()) && Math.abs(candZ) <= 0.65) {
+                                stepZ = candZ;
+                            } else if (Math.abs(candX) < Math.abs(candZ)) {
+                                stepX = candX;
+                            } else {
+                                stepZ = candZ;
+                            }
+                            double lenSq = stepX * stepX + stepZ * stepZ;
+                            if (lenSq > bestPushDistSq && lenSq <= 0.65 * 0.65) {
+                                bestPushDistSq = lenSq;
+                                bestPushX = stepX;
+                                bestPushZ = stepZ;
+                            }
                         }
                     }
                 }
@@ -376,6 +417,8 @@ public class DoorPlayerPhysics implements Listener {
                     motion.lastSentLiftY = Math.max(0.0, carryY);
                 }
             }
+        } else if (bestPushDistSq > 1e-6) {
+            RelativeTeleportUtil.sendRelativeOffset(player, bestPushX, 0.0, bestPushZ);
         }
     }
 
@@ -432,6 +475,36 @@ public class DoorPlayerPhysics implements Listener {
                     } else {
                         player.teleportAsync(loc.add(0.0, lift, 0.0));
                     }
+                } else if (world.getBlockAt(bx, by, bz).getType().isSolid()
+                        || world.getBlockAt(bx, by + 1, bz).getType().isSolid()) {
+                    double[] offsets = {1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, -1.0};
+                    double bestMoveX = 0.0;
+                    double bestMoveZ = 0.0;
+                    double bestScore = Double.MAX_VALUE;
+                    for (int i = 0; i < offsets.length; i += 2) {
+                        int tx = bx + (int) offsets[i];
+                        int tz = bz + (int) offsets[i + 1];
+                        if (!world.getBlockAt(tx, by, tz).getType().isSolid()
+                                && !world.getBlockAt(tx, by + 1, tz).getType().isSolid()) {
+                            double targetCenterX = tx + 0.5;
+                            double targetCenterZ = tz + 0.5;
+                            double dx = targetCenterX - px;
+                            double dz = targetCenterZ - pz;
+                            double dSq = dx * dx + dz * dz;
+                            if (dSq < bestScore) {
+                                bestScore = dSq;
+                                bestMoveX = dx;
+                                bestMoveZ = dz;
+                            }
+                        }
+                    }
+                    if (bestScore < Double.MAX_VALUE) {
+                        if (Config.usePacketColliders()) {
+                            RelativeTeleportUtil.sendRelativeOffset(player, bestMoveX, 0.0, bestMoveZ);
+                        } else {
+                            player.teleportAsync(loc.add(bestMoveX, 0.0, bestMoveZ));
+                        }
+                    }
                 }
             }, null);
         }
@@ -467,14 +540,26 @@ public class DoorPlayerPhysics implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(@NotNull PlayerJoinEvent event) {
+        PacketColliderGhast.updatePlayerPos(event.getPlayer());
         ensurePlayerTask(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerMove(@NotNull PlayerMoveEvent event) {
         if (!ACTIVE_DOORS.isEmpty()) {
+            PacketColliderGhast.updatePlayerPos(event.getPlayer().getUniqueId(), event.getTo());
             ensurePlayerTask(event.getPlayer());
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerTeleport(@NotNull PlayerTeleportEvent event) {
+        PacketColliderGhast.updatePlayerPos(event.getPlayer().getUniqueId(), event.getTo());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerChangedWorld(@NotNull PlayerChangedWorldEvent event) {
+        PacketColliderGhast.updatePlayerPos(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
