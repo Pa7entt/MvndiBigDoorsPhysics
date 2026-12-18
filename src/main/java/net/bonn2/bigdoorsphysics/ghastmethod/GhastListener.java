@@ -42,7 +42,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static net.bonn2.bigdoorsphysics.BigDoorsPhysics.PLUGIN;
 
@@ -101,6 +100,12 @@ public class GhastListener implements Listener {
         boolean isClosingDrawbridge = (door.getType() == DoorType.DRAWBRIDGE
                 && startEvent.getToggleType() == DoorEventToggle.ToggleType.CLOSE);
         boolean logClose = (Config.debugDrawbridgeCloseLog() && isClosingDrawbridge);
+
+        if (Config.usePacketColliders() || Config.useGhastCollisionTeam()) {
+            for (Player player : PLUGIN.getServer().getOnlinePlayers()) {
+                ColliderGhast.ensureCollisionTeamExistsForPlayer(player);
+            }
+        }
 
         net.bonn2.bigdoorsphysics.util.DoorPlayerPhysics.registerDoor(
                 doorUid,
@@ -524,13 +529,18 @@ public class GhastListener implements Listener {
             double by = key.y() + lenDy;
             double bz = key.z() + lenDz + 0.5;
 
+            double unitBoxHeight = 4.0 * unitScale;
+            double subScale = Math.max(0.0625, unitScale * 0.62);
+            double subBoxHeight = 4.0 * subScale;
+            Vector subTopOffset = new Vector(0.0, unitBoxHeight - subBoxHeight, 0.0);
+
             for (int s = 1; s < subdivisions; s++) {
                 double weight = (double) s / subdivisions;
                 double wA = 1.0 - weight;
                 Location spawnMid = new Location(
                         world,
                         ax * wA + bx * weight,
-                        ay * wA + by * weight,
+                        (ay * wA + by * weight) + subTopOffset.getY(),
                         az * wA + bz * weight,
                         0.0f,
                         0.0f
@@ -538,13 +548,13 @@ public class GhastListener implements Listener {
                 PacketColliderGhast midCollider = new PacketColliderGhast(
                         doorUid,
                         spawnMid,
-                        unitScale,
+                        subScale,
                         fBlockA,
                         blockDataA,
                         fBlockB,
                         blockDataB,
                         weight,
-                        new Vector(0, 0, 0),
+                        subTopOffset,
                         false
                 );
                 packetList.add(midCollider);

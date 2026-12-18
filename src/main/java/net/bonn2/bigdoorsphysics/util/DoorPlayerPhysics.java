@@ -307,7 +307,12 @@ public class DoorPlayerPhysics implements Listener {
                     if (!rising) {
                         continue;
                     }
-                    if (py >= box.minY() + 0.05 && py <= box.maxY() + Math.max(0.0, box.dy()) + 0.08) {
+                    if (px < box.minX() - 0.15 || px > box.maxX() + 0.15
+                            || pz < box.minZ() - 0.15 || pz > box.maxZ() + 0.15) {
+                        continue;
+                    }
+                    double dy = Math.max(0.0, box.dy());
+                    if (py >= box.maxY() - 0.28 && py < box.maxY() + dy * 0.25 - 0.015) {
                         if (box.maxY() >= bestRisingGhastTopY) {
                             bestRisingGhastTopY = box.maxY();
                             bestRisingGhastBox = box;
@@ -390,9 +395,9 @@ public class DoorPlayerPhysics implements Listener {
 
         if (bestRisingGhastBox != null && Config.drawbridgeRisingLift()) {
             double dy = Math.max(0.0, bestRisingGhastBox.dy());
-            double targetFeetY = bestRisingGhastBox.maxY() + Math.min(0.04, 0.25 * dy) + 0.002;
-            if (py < targetFeetY) {
-                double liftY = Math.max(0.002, Math.min(0.55, targetFeetY - py));
+            double targetFeetY = bestRisingGhastBox.maxY() + dy * 0.25 + 0.002;
+            if (py < targetFeetY - 0.015) {
+                double liftY = Math.max(0.002, Math.min(0.35, targetFeetY - py));
                 RelativeTeleportUtil.sendRelativeOffset(player, 0.0, liftY, 0.0);
                 motion.lastSentLiftY = liftY;
             }
